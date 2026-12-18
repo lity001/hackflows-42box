@@ -227,6 +227,54 @@
     $('#habit-cancel-edit').classList.add('hidden');
   }
 
+  function renderFaceRecords(records) {
+    const list = $('#face-record-list');
+    list.replaceChildren();
+    if (!records.length) {
+      const empty = document.createElement('li'); empty.className = 'habit-empty'; empty.textContent = '还没有抓拍记录。格门打开且该格有登记物品时会自动触发。'; list.append(empty); return;
+    }
+    records.forEach(record => {
+      const row = document.createElement('li'); row.className = 'face-record';
+      const body = document.createElement('div'); body.className = 'face-record-body';
+      const heading = document.createElement('strong'); heading.textContent = `${record.slot} 号格 · ${record.item || '有库存物品'}`;
+      const time = document.createElement('small'); time.textContent = `抓拍时间：${new Date(record.created_at).toLocaleString('zh-CN')} · 到期清理：${new Date(record.expires_at).toLocaleDateString('zh-CN')}`;
+      const status = document.createElement('small');
+      status.textContent = ({ pending: '抓拍处理中…', captured: `已保存 ${record.images.length} 张人脸裁剪照片`, no_face: '未检测到人脸，未保存照片', failed: '抓拍失败（检查本机摄像头和 OpenCV）' })[record.status] || record.status;
+      body.append(heading, time, status); row.append(body);
+      (record.images || []).forEach((url, index) => {
+        const image = document.createElement('img'); image.src = url; image.alt = `${record.slot}号格抓拍的人脸裁剪照片 ${index + 1}`; image.loading = 'lazy'; image.className = 'face-record-photo'; row.append(image);
+      });
+      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'text-button'; remove.textContent = '立即删除';
+      remove.addEventListener('click', async () => {
+        try { const result = await api('/api/face-records/delete', { record_id: record.id }); renderFaceRecords(result.records || []); }
+        catch (error) { $('#face-capture-status').textContent = `删除失败：${error.message}`; }
+      });
+      row.append(remove); list.append(row);
+    });
+  }
+  async function refreshFaceRecords() {
+    try {
+      const response = await fetch('/api/face-records', { cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || `请求失败（${response.status}）`);
+      $('#face-capture-enabled').checked = Boolean(data.config.enabled);
+      $('#face-capture-status').textContent = data.config.enabled ? `已启用 · 本机摄像头 ${data.config.camera_index} · 自动清理周期 ${data.config.retention_days} 天` : '自动抓拍已关闭';
+      renderFaceRecords(data.records || []);
+    } catch (error) { $('#face-capture-status').textContent = `记录服务不可用：${error.message}`; }
+  }
+  async function setFaceCaptureEnabled(event) {
+    const checkbox = event.currentTarget;
+    checkbox.disabled = true;
+    try {
+      const config = await api('/api/face-recording/config', { enabled: checkbox.checked });
+      checkbox.checked = Boolean(config.enabled);
+      $('#face-capture-status').textContent = config.enabled ? `已启用 · 本机摄像头 ${config.camera_index} · 自动清理周期 ${config.retention_days} 天` : '自动抓拍已关闭';
+    } catch (error) {
+      checkbox.checked = !checkbox.checked;
+      $('#face-capture-status').textContent = `设置失败：${error.message}`;
+    } finally { checkbox.disabled = false; }
+  }
+
   function renderFood3D(food, grams, note) {
     const orb = $('.food-orb');
     const icon = $('#food-3d-icon');
@@ -471,6 +519,7 @@
     if (d.state?.hardware_mode) state.hardware = d.state;
     if (Number.isFinite(Number(d.actionCount ?? d.action_count ?? d.state?.action_count))) state.actionCount = Number(d.actionCount ?? d.action_count ?? d.state.action_count);
     render();
+    if (d.face_record) refreshFaceRecords();
     const h = d.hardware || {};
     if (h.hardware) state.hardware = { ...(state.hardware || {}), protocol: h.protocol, serial_port: h.port, serial_baud: h.baud };
     if (h.sent_frame || h.status_frame || h.ack_frame) {
@@ -569,6 +618,9 @@
   $('#habit-example').addEventListener('click', () => { $('#habit-routine-name').value = '开车去公司'; $('#habit-triggers').value = '开车去公司，我要去公司'; $('#habit-items').value = '车钥匙，公司卡'; $('#habit-routine-name').focus(); });
   $('#habit-cancel-edit').addEventListener('click', cancelHabitEdit);
   $('#habit-reminder').addEventListener('click', event => { if (event.target === event.currentTarget) event.currentTarget.close(); });
+  $('#face-capture-enabled').addEventListener('change', setFaceCaptureEnabled);
+  refreshFaceRecords();
+  setInterval(refreshFaceRecords, 10000);
   renderHabitRoutines();
   els.vision.addEventListener('click', identifyVision);
   els.form.addEventListener('submit', async event => {

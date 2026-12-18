@@ -61,6 +61,13 @@
       </section>
     </div>
 
+    <section class="panel face-memory-panel" aria-labelledby="face-memory-title">
+      <div class="section-heading compact"><div><p class="eyebrow">LOCAL ACCESS RECORD</p><h2 id="face-memory-title">取物抓拍记录</h2></div><label class="face-capture-toggle"><input id="face-capture-enabled" type="checkbox"><span>启用自动抓拍</span></label></div>
+      <p class="extension-copy">开启后，有库存的格门确认打开时会由连接在本机的摄像头检测并保存人脸裁剪照片，最多保留 30 天，到期自动删除。照片只保存在本机；此功能不识别或匹配个人身份。请在使用环境中告知相关人员。</p>
+      <div id="face-capture-status" class="inline-status" role="status" aria-live="polite">正在读取抓拍设置…</div>
+      <ul id="face-record-list" class="face-record-list" aria-live="polite"></ul>
+    </section>
+
     <section class="extensions-grid" aria-label="扩展功能">
       <section class="panel nutrition-panel" aria-labelledby="nutrition-title">
         <div class="section-heading compact"><div><p class="eyebrow">FOOD EXTENSION</p><h2 id="nutrition-title">食品热量估算</h2></div><span class="extension-badge">可扩展食品库</span></div>

@@ -22,6 +22,7 @@ from audio import Microphone, transcribe_wav_bytes
 from vision import vision
 from protocol import ACK, CONTROL, KEEP, QUERY, STATUS, build_frame, validate_reply
 from pineacam_api import PineaChatCompletions, PineaModelConfig
+from face_memory import FaceMemory
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
@@ -420,6 +421,14 @@ class LockerApp:
                     self.action_count += 1
                 result["reply"] = f"已确认打开{slot}号门（门磁已反馈）。"
                 result["hardware"] = hardware
+                face_record = None
+                slot_inventory = self.slots[slot]
+                occupied = bool(slot_inventory.get("item")) and int(slot_inventory.get("quantity", 0)) > 0
+                if hardware.get("open") is True and baseline is not True and occupied:
+                    face_record = face_memory.schedule(slot, str(slot_inventory.get("item", "")))
+                    if face_record:
+                        self.log("face_capture", "有库存格门打开，已启动本地人脸抓拍", slot=slot, record_id=face_record["id"])
+                result["face_record"] = face_record
                 self.log("open_door", result["reply"], slot=slot)
                 self._persist_state()
             elif intent == "close_door":
@@ -582,6 +591,7 @@ class LockerApp:
 
 
 app = LockerApp()
+face_memory = FaceMemory(DATA_DIR, vision)
 microphone = Microphone()
 
 
@@ -591,15 +601,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
 
     def do_GET(self) -> None:
@@ -615,6 +622,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/pineacam/config":
             self._send(200, app.pineacam_api_status())
+            return
+        if path == "/api/face-records":
+            self._send(200, {"records": face_memory.list_records(), "config": face_memory.status()})
+            return
+        if path == "/api/face-recording/config":
+            self._send(200, face_memory.status())
+            return
+        face_image = re.fullmatch(r"/api/face-records/([a-f0-9]{32})/image/(\d+)", path)
+        if face_image:
+            image = face_memory.image(face_image.group(1), int(face_image.group(2)))
+            if image is not None:
+                self._send(200, image, "image/jpeg")
+            else:
+                self._send(404, {"error": "抓拍照片不存在或已过期"})
             return
         if path == "/api/nutrition":
             self._send(200, {"foods": app.state()["nutrition"]})
@@ -643,6 +664,18 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
             if path == "/api/pineacam/config":
                 self._send(200, app.configure_pineacam_api(payload))
+                return
+            if path == "/api/face-recording/config":
+                self._send(200, face_memory.configure(payload.get("enabled", False)))
+                return
+            if path == "/api/face-records/delete":
+                record_id = str(payload.get("record_id", ""))
+                if not re.fullmatch(r"[a-f0-9]{32}", record_id):
+                    raise ValueError("抓拍记录编号无效")
+                if not face_memory.delete(record_id):
+                    self._send(404, {"error": "记录不存在或已过期"})
+                    return
+                self._send(200, {"deleted": True, "records": face_memory.list_records()})
                 return
             if path == "/api/command":
                 text = str(payload.get("text", "")).strip()
