@@ -2,11 +2,13 @@
   'use strict';
   const API_BASE = '';
   const STORAGE_KEY = 'smart-locker-mvp-state-v1';
+  const NUTRITION_STORAGE_KEY = 'smart-locker-nutrition-v1';
   const initial = { lockers: Array.from({ length: 4 }, (_, i) => ({ id: i + 1, doorOpen: false, items: [] })), actionCount: 0 };
   const $ = (sel) => document.querySelector(sel);
   const els = { form: $('#command-form'), input: $('#command-input'), execute: $('#execute-button'), feedback: $('#feedback'), grid: $('#locker-grid'), template: $('#locker-template'), count: $('#action-count'), log: $('#log-list'), recentDictation: $('#recent-dictation'), recentCommand: $('#recent-command'), connection: $('#connection-label'), mode: $('#mode-pill'), record: $('#record-button'), vision: $('#vision-button'), mediaStatus: $('#media-status'), visionResult: $('#vision-result'), hardwareInfo: $('#hardware-info') };
   let state = loadState();
   let localMode = location.protocol === 'file:';
+  let nutritionRecords = loadNutritionRecords();
 
   function loadState() {
     try { const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)); if (saved && Array.isArray(saved.lockers)) return normalizeState(saved); } catch (_) {}
@@ -31,6 +33,80 @@
     return { lockers, actionCount: Number(data.actionCount ?? data.action_count ?? data.actions ?? 0) };
   }
   function persist() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (_) {} }
+  function loadNutritionRecords() {
+    try { const saved = JSON.parse(localStorage.getItem(NUTRITION_STORAGE_KEY) || '{}'); return saved && typeof saved === 'object' ? saved : {}; } catch (_) { return {}; }
+  }
+  function persistNutritionRecords() { try { localStorage.setItem(NUTRITION_STORAGE_KEY, JSON.stringify(nutritionRecords)); } catch (_) {} }
+  function renderNutritionCatalog() {
+    const list = $('#nutrition-list');
+    if (!list) return;
+    list.replaceChildren();
+    const entries = Object.entries(nutritionRecords);
+    if (!entries.length) { const empty = document.createElement('li'); empty.textContent = '暂无食品参数'; list.append(empty); return; }
+    entries.sort(([a], [b]) => a.localeCompare(b, 'zh-CN')).forEach(([name, record]) => {
+      const item = document.createElement('li');
+      item.textContent = `${name} · ${record.kcal_per_100g} 千卡/100克`;
+      item.title = record.source ? `来源：${record.source}` : '点击填入食品名称';
+      item.tabIndex = 0;
+      const select = () => {
+        $('#nutrition-food').value = name;
+        $('#nutrition-kcal').value = record.kcal_per_100g;
+        $('#nutrition-source').value = record.source || '';
+      };
+      item.addEventListener('click', select);
+      item.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') select(); });
+      list.append(item);
+    });
+  }
+  async function loadNutritionCatalog() {
+    if (!localMode) {
+      try {
+        const response = await fetch('/api/nutrition');
+        if (response.ok) { const data = await response.json(); nutritionRecords = data.foods || {}; }
+      } catch (_) {}
+    }
+    renderNutritionCatalog();
+  }
+  async function estimateNutrition(event) {
+    event.preventDefault();
+    const food = $('#nutrition-food').value.trim();
+    const grams = Number($('#nutrition-grams').value);
+    const kcalText = $('#nutrition-kcal').value.trim();
+    const kcalPer100g = kcalText === '' ? null : Number(kcalText);
+    const source = $('#nutrition-source').value.trim();
+    const button = $('#nutrition-form button[type="submit"]');
+    const result = $('#nutrition-result');
+    button.disabled = true;
+    result.textContent = '正在计算…';
+    try {
+      let data;
+      if (!localMode) {
+        data = await api('/api/nutrition/estimate', { food, grams, kcal_per_100g: kcalPer100g, source });
+        const catalog = await fetch('/api/nutrition').then(response => response.json());
+        nutritionRecords = catalog.foods || {};
+      } else {
+        if (kcalPer100g !== null) {
+          if (!Number.isFinite(kcalPer100g) || kcalPer100g < 0 || kcalPer100g > 1500) throw new Error('每 100 克热量需在 0 到 1500 千卡之间');
+          nutritionRecords[food] = { kcal_per_100g: kcalPer100g, source, updated_at: new Date().toLocaleString('zh-CN') };
+          persistNutritionRecords();
+        }
+        const saved = nutritionRecords[food];
+        if (!saved) throw new Error('这项食品还没有热量参数，请填写每 100 克热量后估算');
+        if (!food || !Number.isFinite(grams) || grams <= 0 || grams > 50000) throw new Error('请填写食品名称和有效的食用重量');
+        data = { food, grams, kcal_per_100g: saved.kcal_per_100g, estimated_kcal: Math.round(saved.kcal_per_100g * grams) / 100, source: saved.source, notice: '估算值取决于所填参数及实际份量，请以食品包装标示为准。' };
+      }
+      result.replaceChildren();
+      const lead = document.createElement('span'); lead.textContent = `${data.food} · ${data.grams} 克，约 `;
+      const value = document.createElement('strong'); value.textContent = `${data.estimated_kcal} 千卡`;
+      const detail = document.createElement('span'); detail.textContent = `（${data.kcal_per_100g} 千卡/100克）`;
+      const notice = document.createElement('small'); notice.textContent = data.notice;
+      result.append(lead, value, detail, document.createElement('br'), notice);
+      renderNutritionCatalog();
+      addLog(`食品热量估算：${data.food} ${data.grams}克，约${data.estimated_kcal}千卡`, 'query');
+    } catch (err) {
+      result.textContent = err.message || '热量估算失败';
+    } finally { button.disabled = false; }
+  }
   function setConnection(ok) { els.connection.textContent = localMode ? '本地调试模式' : ok ? '设备已连接' : '接口暂不可用'; els.mode.textContent = localMode ? '本地调试' : ok ? '在线' : '离线'; els.mode.className = `mode-pill ${!ok && !localMode ? 'offline' : ''}`; }
   function render() {
     els.count.textContent = state.actionCount;
@@ -170,6 +246,7 @@
       const result = data.vision || {};
       els.visionResult.className = 'vision-result';
       els.visionResult.textContent = `识别结果：${result.item || '未识别'} · ${result.category || '通用'} · ${result.desc || ''}`;
+      if (result.item) $('#nutrition-food').value = result.item;
       els.mediaStatus.textContent = `视觉识别完成（${result.mode || 'mock'}）`;
       addLog(`视觉识别：${result.item || '未识别'}`, 'query');
     } catch (err) {
@@ -226,6 +303,8 @@
   }
   document.querySelectorAll('[data-command]').forEach(button => button.addEventListener('click', () => { els.input.value = button.dataset.command; els.input.focus(); }));
   $('#clear-log').addEventListener('click', () => els.log.replaceChildren());
+  $('#nutrition-form').addEventListener('submit', estimateNutrition);
+  loadNutritionCatalog();
   if (location.protocol === 'file:') setConnection(true); else { setConnection(true); }
   if (!localMode) fetch('/api/state').then(r => r.json()).then(data => { state = normalizeState(data); state.hardware = data; render(); }).catch(() => {});
   render();

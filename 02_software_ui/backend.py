@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
@@ -158,6 +159,7 @@ class LockerApp:
             4: {"item": "", "quantity": 0},
         }
         self.action_count = 0
+        self.nutrition: dict[str, dict[str, Any]] = {}
         self.logs: list[dict[str, Any]] = []
         self._load_persisted_state()
         mode = os.getenv("HARDWARE_MODE", "sim").lower()
@@ -185,6 +187,17 @@ class LockerApp:
                         "quantity": max(0, int(saved_slot.get("quantity", 0))),
                     }
             self.action_count = max(0, int(saved.get("action_count", 0)))
+            nutrition = saved.get("nutrition", {})
+            if isinstance(nutrition, dict):
+                for name, record in nutrition.items():
+                    if isinstance(name, str) and isinstance(record, dict):
+                        kcal = float(record.get("kcal_per_100g", -1))
+                        if math.isfinite(kcal) and 0 <= kcal <= 1500:
+                            self.nutrition[name] = {
+                                "kcal_per_100g": kcal,
+                                "source": str(record.get("source", ""))[:200],
+                                "updated_at": str(record.get("updated_at", "")),
+                            }
         except (OSError, ValueError, TypeError, KeyError):
             self.log("state", "本地状态文件无法读取，已使用默认状态")
 
@@ -194,6 +207,7 @@ class LockerApp:
             "doors": {str(k): {"open": v} for k, v in self.doors.items()},
             "slots": {str(k): v for k, v in self.slots.items()},
             "action_count": self.action_count,
+            "nutrition": self.nutrition,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def state(self) -> dict[str, Any]:
@@ -206,6 +220,7 @@ class LockerApp:
                 "doors": {str(k): {"open": v} for k, v in self.doors.items()},
                 "slots": {str(k): v.copy() for k, v in self.slots.items()},
                 "action_count": self.action_count,
+                "nutrition": {name: value.copy() for name, value in self.nutrition.items()},
                 "logs": self.logs[-30:],
             }
 
@@ -335,6 +350,46 @@ class LockerApp:
             result["state"] = self.state()
             return result
 
+    def estimate_calories(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("food", "")).strip()
+        if not name or len(name) > 80:
+            raise ValueError("请输入 1 到 80 个字符的食品名称")
+        try:
+            grams = float(payload.get("grams", 0))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("食用重量必须是数字") from exc
+        if not math.isfinite(grams) or not 0 < grams <= 50000:
+            raise ValueError("食用重量需大于 0 且不超过 50000 克")
+        supplied = payload.get("kcal_per_100g")
+        source = str(payload.get("source", "")).strip()[:200]
+        with self.lock:
+            if supplied not in (None, ""):
+                try:
+                    kcal_per_100g = float(supplied)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("每 100 克热量必须是数字") from exc
+                if not math.isfinite(kcal_per_100g) or not 0 <= kcal_per_100g <= 1500:
+                    raise ValueError("每 100 克热量需在 0 到 1500 千卡之间")
+                self.nutrition[name] = {
+                    "kcal_per_100g": kcal_per_100g,
+                    "source": source,
+                    "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                self._persist_state()
+            elif name not in self.nutrition:
+                raise ValueError("这项食品还没有热量参数，请填写每 100 克热量后估算")
+            record = self.nutrition[name]
+            estimate = round(record["kcal_per_100g"] * grams / 100, 1)
+            return {
+                "food": name,
+                "grams": grams,
+                "kcal_per_100g": record["kcal_per_100g"],
+                "estimated_kcal": estimate,
+                "source": record["source"],
+                "updated_at": record["updated_at"],
+                "notice": "估算值取决于所填参数及实际份量，请以食品包装标示为准。",
+            }
+
     def confirm_inventory(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
             operation = payload.get("operation")
@@ -388,6 +443,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._send(200, app.state())
             return
+        if path == "/api/nutrition":
+            self._send(200, {"foods": app.state()["nutrition"]})
+            return
         if path in {"/", "/index.html"}:
             self._serve(FRONTEND / "index.html", "text/html; charset=utf-8")
             return
@@ -433,6 +491,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/inventory/confirm":
                 self._send(200, app.confirm_inventory(payload))
+                return
+            if path == "/api/nutrition/estimate":
+                self._send(200, app.estimate_calories(payload))
                 return
             self._send(404, {"error": "没有找到这个地址"})
         except (ValueError, TimeoutError, RuntimeError) as exc:
