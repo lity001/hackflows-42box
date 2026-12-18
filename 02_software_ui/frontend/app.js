@@ -239,7 +239,7 @@
       const heading = document.createElement('strong'); heading.textContent = `${record.slot} 号格 · ${record.item || '有库存物品'}`;
       const time = document.createElement('small'); time.textContent = `抓拍时间：${new Date(record.created_at).toLocaleString('zh-CN')} · 到期清理：${new Date(record.expires_at).toLocaleDateString('zh-CN')}`;
       const status = document.createElement('small');
-      status.textContent = ({ pending: '抓拍处理中…', captured: `已保存 ${record.images.length} 张人脸裁剪照片`, no_face: '未检测到人脸，未保存照片', failed: '抓拍失败（检查本机摄像头和 OpenCV）' })[record.status] || record.status;
+      status.textContent = ({ pending: '抓拍处理中…', cancelled: '抓拍已取消', captured: `已保存 ${record.images.length} 张人脸裁剪照片`, no_face: '未检测到人脸，未保存照片', failed: '抓拍失败（检查本机摄像头和 OpenCV）' })[record.status] || record.status;
       body.append(heading, time, status); row.append(body);
       (record.images || []).forEach((url, index) => {
         const image = document.createElement('img'); image.src = url; image.alt = `${record.slot}号格抓拍的人脸裁剪照片 ${index + 1}`; image.loading = 'lazy'; image.className = 'face-record-photo'; row.append(image);

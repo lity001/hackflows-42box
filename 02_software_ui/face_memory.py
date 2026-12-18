@@ -123,22 +123,26 @@ class FaceMemory:
     def _capture(self, record_id: str) -> None:
         try:
             import cv2
+            import numpy as np
             with self.capture_lock:
                 encoded_frame = self.camera.capture_jpeg(self.camera_index)
-            frame = cv2.imdecode(__import__("numpy").frombuffer(encoded_frame, dtype="uint8"), cv2.IMREAD_COLOR)
+            frame = cv2.imdecode(np.frombuffer(encoded_frame, dtype=np.uint8), cv2.IMREAD_COLOR)
             if frame is None:
                 raise RuntimeError("图像解码失败")
-            classifier = cv2.CascadeClassifier(str(Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"))
-            if classifier.empty():
-                raise RuntimeError("人脸检测模型不可用")
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = classifier.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(48, 48))
-            if len(faces) == 0:
-                self._finish(record_id, "no_face", [])
+            if not self.enabled:
+                self._finish(record_id, "cancelled", [])
                 return
             height, width = frame.shape[:2]
+            model_path = Path(__file__).resolve().parent / "models" / "face_detection_yunet_2026may.onnx"
+            detector = cv2.FaceDetectorYN_create("onnx", model_path.read_bytes(), b"", (320, 320), 0.8, 0.3, 5000)
+            detector.setInputSize((width, height))
+            _, faces = detector.detect(frame)
+            if faces is None or len(faces) == 0:
+                self._finish(record_id, "no_face", [])
+                return
             filenames: list[str] = []
-            for index, (x, y, w, h) in enumerate(faces[:5]):
+            for index, face in enumerate(faces[:5]):
+                x, y, w, h = (int(round(value)) for value in face[:4])
                 margin_x, margin_y = int(w * .2), int(h * .2)
                 left, top = max(0, x - margin_x), max(0, y - margin_y)
                 right, bottom = min(width, x + w + margin_x), min(height, y + h + margin_y)
