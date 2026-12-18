@@ -1,0 +1,4 @@
+# 音频和视觉扩展依赖（基础文字/模拟模式不需要）
+faster-whisper>=1.0
+opencv-python>=4.8
+openai>=1.0

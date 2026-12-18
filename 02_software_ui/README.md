@@ -42,3 +42,38 @@ python backend.py
 - 查询或控制指示灯
 
 当前按聊天整理材料中的 7 字节协议草案实现模拟帧。真实硬件联调时，需要以对方最终协议为准。
+
+## 音频和视觉
+
+网页通过后端提供两个媒体入口：
+
+- 点击“开始录音”后，Python 服务访问本机麦克风；再次点击“结束并听写”后，使用本地 faster-whisper 转成中文文字，文字会回填到命令输入框，核对后再执行。
+- 点击“摄像头识别物品”后，服务抓拍摄像头画面并返回识别结果。默认 `VISION_MODE=mock`，用于没有摄像头或 API 时演示；设置 `VISION_MODE=api` 并配置 MiniCPM-V 兼容接口后，才调用真实视觉模型。
+
+基础文字模式安装 `requirements.txt` 即可。启用音频和视觉扩展时，再安装：
+
+```powershell
+pip install -r requirements-media.txt
+```
+
+原实验环境已经缓存了 Whisper 模型。默认模型目录是 `D:\HackFlows\04-模型\whisper`，也可以通过 `WHISPER_MODEL_ROOT` 修改。
+
+启用真实视觉 API 的示例：
+
+```powershell
+$env:VISION_MODE="api"
+$env:OPENBMB_API_KEY="你的密钥"
+$env:OPENBMB_BASE_URL="https://api.openbmb.cn/v1"
+$env:VISION_MODEL="MiniCPM-V"
+python backend.py
+```
+
+音频、视觉和硬件都采用可选适配层；没有安装扩展依赖时，文字和模拟门模式仍然可以启动。
+
+在这台电脑上使用已经配置好 Whisper 的实验环境运行音频功能：
+
+```powershell
+D:\HackFlows\05-Python环境\Scripts\python.exe backend.py
+```
+
+如果使用普通 Python 运行，文字和模拟视觉可以正常使用；录音听写需要先在该 Python 环境安装 `requirements-media.txt`。

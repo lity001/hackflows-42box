@@ -4,7 +4,7 @@
   const STORAGE_KEY = 'smart-locker-mvp-state-v1';
   const initial = { lockers: Array.from({ length: 4 }, (_, i) => ({ id: i + 1, doorOpen: false, items: [] })), actionCount: 0 };
   const $ = (sel) => document.querySelector(sel);
-  const els = { form: $('#command-form'), input: $('#command-input'), execute: $('#execute-button'), feedback: $('#feedback'), grid: $('#locker-grid'), template: $('#locker-template'), count: $('#action-count'), log: $('#log-list'), recentDictation: $('#recent-dictation'), recentCommand: $('#recent-command'), connection: $('#connection-label'), mode: $('#mode-pill') };
+  const els = { form: $('#command-form'), input: $('#command-input'), execute: $('#execute-button'), feedback: $('#feedback'), grid: $('#locker-grid'), template: $('#locker-template'), count: $('#action-count'), log: $('#log-list'), recentDictation: $('#recent-dictation'), recentCommand: $('#recent-command'), connection: $('#connection-label'), mode: $('#mode-pill'), record: $('#record-button'), vision: $('#vision-button'), mediaStatus: $('#media-status'), visionResult: $('#vision-result') };
   let state = loadState();
   let localMode = location.protocol === 'file:';
 
@@ -96,6 +96,62 @@
       addLog(`查询：${command}`, 'query');
     }
   }
+  let recording = false;
+  async function toggleRecording() {
+    if (localMode) {
+      showFeedback('error', '需要通过后端打开页面', '录音功能要由运行在电脑上的 Python 服务访问本机麦克风。');
+      return;
+    }
+    try {
+      if (!recording) {
+        await api('/api/audio/start', {});
+        recording = true;
+        els.record.classList.add('recording');
+        els.record.querySelector('span:last-child').textContent = '结束并听写';
+        els.mediaStatus.textContent = '正在录音，请说完后结束';
+      } else {
+        els.record.disabled = true;
+        const data = await api('/api/audio/stop', {});
+        recording = false;
+        els.record.classList.remove('recording');
+        els.record.querySelector('span:last-child').textContent = '开始录音';
+        els.input.value = data.text || '';
+        els.recentDictation.textContent = data.text || '没有听清';
+        els.mediaStatus.textContent = data.text ? '听写完成，请核对文字' : '没有听清，请重录';
+      }
+    } catch (err) {
+      recording = false;
+      els.record.classList.remove('recording');
+      els.record.querySelector('span:last-child').textContent = '开始录音';
+      els.mediaStatus.textContent = '录音失败';
+      showFeedback('error', '音频处理失败', err.message);
+    } finally {
+      els.record.disabled = false;
+    }
+  }
+  async function identifyVision() {
+    if (localMode) {
+      showFeedback('error', '需要通过后端打开页面', '视觉识别要由 Python 服务访问摄像头。');
+      return;
+    }
+    try {
+      els.vision.disabled = true;
+      els.mediaStatus.textContent = '正在抓拍并识别…';
+      const data = await api('/api/vision/identify', {});
+      const result = data.vision || {};
+      els.visionResult.className = 'vision-result';
+      els.visionResult.textContent = `识别结果：${result.item || '未识别'} · ${result.category || '通用'} · ${result.desc || ''}`;
+      els.mediaStatus.textContent = `视觉识别完成（${result.mode || 'mock'}）`;
+      addLog(`视觉识别：${result.item || '未识别'}`, 'query');
+    } catch (err) {
+      els.mediaStatus.textContent = '视觉识别失败';
+      showFeedback('error', '视觉处理失败', err.message);
+    } finally {
+      els.vision.disabled = false;
+    }
+  }
+  els.record.addEventListener('click', toggleRecording);
+  els.vision.addEventListener('click', identifyVision);
   els.form.addEventListener('submit', async event => {
     event.preventDefault(); const command = els.input.value.trim(); if (!command) return;
     els.recentCommand.textContent = command; els.recentDictation.textContent = '文字输入';

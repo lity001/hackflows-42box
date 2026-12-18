@@ -30,6 +30,8 @@
         <div class="input-wrap"><span class="input-spark" aria-hidden="true">✳</span><input id="command-input" name="command" maxlength="500" autocomplete="off" placeholder="例如：我的钥匙放在哪个格子？" required><button id="execute-button" type="submit"><span>执行</span><span aria-hidden="true">→</span></button></div>
       </form>
       <div class="suggestions" aria-label="命令示例"><span>试试这样说</span><button type="button" data-command="我的钥匙在哪里？">我的钥匙在哪里？</button><button type="button" data-command="3号门开着吗？">3号门开着吗？</button><button type="button" data-command="打开2号门">打开2号门</button></div>
+      <div class="media-tools" aria-label="音频和视觉工具"><button type="button" id="record-button" class="media-button"><span aria-hidden="true">●</span><span>开始录音</span></button><button type="button" id="vision-button" class="media-button"><span aria-hidden="true">▣</span><span>摄像头识别物品</span></button><span id="media-status" class="media-status">音频和视觉待命</span></div>
+      <div id="vision-result" class="vision-result hidden" role="status" aria-live="polite"></div>
       <div id="feedback" class="feedback hidden" role="status" aria-live="polite"></div>
       <div class="recent-grid"><div class="recent-item"><span class="recent-icon mic" aria-hidden="true">◉</span><span><small>最近听写</small><strong id="recent-dictation">暂无语音听写</strong></span></div><div class="recent-item"><span class="recent-icon command" aria-hidden="true">⌘</span><span><small>最近命令</small><strong id="recent-command">暂无命令</strong></span></div></div>
     </section>

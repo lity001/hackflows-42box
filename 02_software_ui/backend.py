@@ -9,11 +9,15 @@ import json
 import os
 import re
 import threading
+import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+from audio import Microphone, transcribe_wav_bytes
+from vision import vision
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
@@ -223,6 +227,7 @@ class LockerApp:
 
 
 app = LockerApp()
+microphone = Microphone()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -274,6 +279,21 @@ class Handler(BaseHTTPRequestHandler):
                 if not text:
                     raise ValueError("请输入一句话")
                 self._send(200, app.command(text))
+                return
+            if path == "/api/audio/start":
+                microphone.start()
+                self._send(200, {"recording": True, "message": "已开始录音，请说完后再次点击结束录音"})
+                return
+            if path == "/api/audio/stop":
+                with tempfile.TemporaryDirectory(prefix="smart-locker-mic-") as folder:
+                    wav_path = Path(folder) / "recording.wav"
+                    microphone.stop(wav_path)
+                    text = transcribe_wav_bytes(wav_path.read_bytes())
+                self._send(200, {"recording": False, "text": text, "message": "听写完成"})
+                return
+            if path == "/api/vision/identify":
+                result = vision.identify()
+                self._send(200, {"vision": result, "message": f"已识别：{result['item']}"})
                 return
             if path == "/api/inventory/confirm":
                 self._send(200, app.confirm_inventory(payload))
