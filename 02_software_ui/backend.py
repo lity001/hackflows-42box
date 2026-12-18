@@ -163,6 +163,9 @@ class LockerApp:
             4: {"item": "", "quantity": 0, "category": "", "desc": "", "updated_at": ""},
         }
         self.action_count = 0
+        self._door_monitor_last: dict[int, bool | None] = {slot: None for slot in range(1, 5)}
+        self._capture_latched: dict[int, bool] = {slot: False for slot in range(1, 5)}
+        self._door_monitor_stop = threading.Event()
         self.semantic_model: PineaChatCompletions | None = None
         if os.getenv("PINEACAM_API_ENABLED", "0").lower() in {"1", "true", "yes"}:
             try:
@@ -182,6 +185,54 @@ class LockerApp:
             )
         else:
             self.hardware = SimulatedHardwareAdapter(self.doors)
+
+    def start_door_monitor(self) -> None:
+        if isinstance(self.hardware, SerialHardwareAdapter):
+            threading.Thread(target=self._door_monitor_loop, daemon=True, name="locker-door-monitor").start()
+
+    def _register_open_transition(self, slot: int, previous_open: bool | None) -> dict[str, Any] | None:
+        if self.doors.get(slot) is False:
+            self._capture_latched[slot] = False
+            return None
+        if previous_open is not False or self._capture_latched.get(slot, False):
+            return None
+        inventory = self.slots[slot]
+        if not inventory.get("item") or int(inventory.get("quantity", 0)) <= 0:
+            return None
+        self._capture_latched[slot] = True
+        record = face_memory.schedule(slot, str(inventory.get("item", "")))
+        if record:
+            self.log("face_capture", "检测到有库存柜格从关闭变为打开，已启动本地抓拍",
+                     slot=slot, record_id=record["id"])
+        return record
+
+    def _door_monitor_loop(self) -> None:
+        try:
+            interval = max(0.2, min(10.0, float(os.getenv("DOOR_POLL_INTERVAL_SECONDS", "1.0"))))
+        except ValueError:
+            interval = 1.0
+        while not self._door_monitor_stop.wait(interval):
+            if not isinstance(self.hardware, SerialHardwareAdapter):
+                return
+            for slot in range(1, 5):
+                with self.lock:
+                    inventory = self.slots[slot]
+                    occupied = bool(inventory.get("item")) and int(inventory.get("quantity", 0)) > 0
+                    if not occupied:
+                        self._door_monitor_last[slot] = self.doors.get(slot)
+                        continue
+                    previous = self._door_monitor_last[slot]
+                try:
+                    status = self.hardware.query_door(slot)
+                except Exception:
+                    with self.lock:
+                        self.doors[slot] = None
+                        self.log("door_monitor", "门磁轮询失败，状态未知", slot=slot)
+                    continue
+                with self.lock:
+                    self.doors[slot] = status["open"]
+                    self._door_monitor_last[slot] = status["open"]
+                    self._register_open_transition(slot, previous)
 
     def _load_persisted_state(self) -> None:
         try:
@@ -396,12 +447,17 @@ class LockerApp:
             intent = result["intent"]
             if intent == "query_door":
                 slot = result["slot"]
+                previous_state = self.doors[slot]
                 try:
                     hardware = self.hardware.query_door(slot)
                 except Exception:
                     if isinstance(self.hardware, SerialHardwareAdapter):
                         self.doors[slot] = None
                     raise
+                self._door_monitor_last[slot] = hardware["open"]
+                face_record = self._register_open_transition(slot, previous_state)
+                if face_record:
+                    result["face_record"] = face_record
                 result["reply"] = f"{slot}号门目前{'开着' if hardware['open'] else '关着'}，门没有动作。"
                 result["hardware"] = hardware
             elif intent == "open_door":
@@ -421,13 +477,8 @@ class LockerApp:
                     self.action_count += 1
                 result["reply"] = f"已确认打开{slot}号门（门磁已反馈）。"
                 result["hardware"] = hardware
-                face_record = None
-                slot_inventory = self.slots[slot]
-                occupied = bool(slot_inventory.get("item")) and int(slot_inventory.get("quantity", 0)) > 0
-                if hardware.get("open") is True and baseline is not True and occupied:
-                    face_record = face_memory.schedule(slot, str(slot_inventory.get("item", "")))
-                    if face_record:
-                        self.log("face_capture", "有库存格门打开，已启动本地人脸抓拍", slot=slot, record_id=face_record["id"])
+                self._door_monitor_last[slot] = hardware["open"]
+                face_record = self._register_open_transition(slot, baseline)
                 result["face_record"] = face_record
                 self.log("open_door", result["reply"], slot=slot)
                 self._persist_state()
@@ -443,6 +494,8 @@ class LockerApp:
                 baseline = hardware.get("previous_open", previous_state)
                 changed = baseline is True and hardware["open"] is False
                 self.doors[slot] = hardware["open"]
+                self._door_monitor_last[slot] = hardware["open"]
+                self._capture_latched[slot] = False
                 if changed:
                     self.action_count += 1
                 result["reply"] = f"已确认关闭{slot}号门（门磁已反馈）。"
@@ -592,6 +645,7 @@ class LockerApp:
 
 app = LockerApp()
 face_memory = FaceMemory(DATA_DIR, vision)
+app.start_door_monitor()
 microphone = Microphone()
 
 
