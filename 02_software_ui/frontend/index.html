@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f7f5">
+  <title>智能储物柜 · 控制台</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="智能储物柜首页">
+        <span class="brand-mark" aria-hidden="true">▦</span>
+        <span><strong>智能储物柜</strong><small>SMART STORAGE</small></span>
+      </a>
+      <div class="top-status"><span class="status-dot"></span><span id="connection-label">正在连接</span><span class="divider"></span><span>本地控制台</span></div>
+    </header>
+
+    <section class="intro">
+      <div><p class="eyebrow">HOME STORAGE SYSTEM</p><h1>物品有序，随时可取。</h1><p class="intro-copy">用自然语言查询物品或操作柜门。查询只读取状态，开门操作会单独执行。</p></div>
+      <div class="action-counter"><span class="counter-icon" aria-hidden="true">↗</span><span><small>柜门动作次数</small><strong id="action-count">0</strong></span></div>
+    </section>
+
+    <section class="command-card panel" aria-labelledby="command-title">
+      <div class="section-heading"><div><p class="eyebrow">COMMAND CENTER</p><h2 id="command-title">你想做什么？</h2></div><span class="safe-badge"><span>✓</span> 查询不会触发柜门动作</span></div>
+      <form id="command-form">
+        <label class="sr-only" for="command-input">输入自然语言命令</label>
+        <div class="input-wrap"><span class="input-spark" aria-hidden="true">✳</span><input id="command-input" name="command" maxlength="500" autocomplete="off" placeholder="例如：我的钥匙放在哪个格子？" required><button id="execute-button" type="submit"><span>执行</span><span aria-hidden="true">→</span></button></div>
+      </form>
+      <div class="suggestions" aria-label="命令示例"><span>试试这样说</span><button type="button" data-command="我的钥匙在哪里？">我的钥匙在哪里？</button><button type="button" data-command="3号门开着吗？">3号门开着吗？</button><button type="button" data-command="打开2号门">打开2号门</button></div>
+      <div id="feedback" class="feedback hidden" role="status" aria-live="polite"></div>
+      <div class="recent-grid"><div class="recent-item"><span class="recent-icon mic" aria-hidden="true">◉</span><span><small>最近听写</small><strong id="recent-dictation">暂无语音听写</strong></span></div><div class="recent-item"><span class="recent-icon command" aria-hidden="true">⌘</span><span><small>最近命令</small><strong id="recent-command">暂无命令</strong></span></div></div>
+    </section>
+
+    <div class="dashboard-grid">
+      <section class="panel lockers-panel" aria-labelledby="lockers-title">
+        <div class="section-heading compact"><div><p class="eyebrow">LIVE OVERVIEW</p><h2 id="lockers-title">柜格状态</h2></div><span class="update-label"><span class="status-dot"></span>实时状态</span></div>
+        <div class="locker-grid" id="locker-grid" aria-live="polite"></div>
+        <div class="legend"><span><i class="legend-dot closed"></i>门已关闭</span><span><i class="legend-dot open"></i>门已打开</span></div>
+      </section>
+      <section class="panel log-panel" aria-labelledby="log-title">
+        <div class="section-heading compact"><div><p class="eyebrow">ACTIVITY</p><h2 id="log-title">操作日志</h2></div><button class="text-button" id="clear-log" type="button">清空</button></div>
+        <ol class="log-list" id="log-list" aria-live="polite"></ol>
+      </section>
+    </div>
+
+    <footer><span class="footer-mark">▦</span>智能储物柜 <span class="footer-sep">·</span> 操作记录仅供本次调试查看<span class="mode-pill" id="mode-pill">连接中</span></footer>
+  </main>
+  <template id="locker-template">
+    <article class="locker-card"><div class="locker-top"><span class="locker-number"></span><span class="door-badge"></span></div><div class="locker-visual" aria-hidden="true"><span class="locker-door"><i></i></span><span class="locker-light"></span></div><div class="locker-bottom"><span class="inventory-label">格内物品</span><span class="inventory-value"></span></div><div class="inventory-actions hidden"><button type="button" class="confirm-button confirm-remove">确认取出</button><button type="button" class="confirm-button confirm-add">确认存入</button></div></article>
+  </template>
+</body>
+</html>
