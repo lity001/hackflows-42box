@@ -99,7 +99,8 @@ class FaceMemory:
             temporary.replace(self.config_path)
             return self.status()
 
-    def schedule(self, slot: int, item: str, operation_id: str) -> dict[str, Any] | None:
+    def schedule(self, slot: int, item: str, operation_id: str, *,
+                 event: str = "user_confirmed_take") -> dict[str, Any] | None:
         if not self.enabled:
             return None
         now = self._now()
@@ -108,7 +109,7 @@ class FaceMemory:
             "operation_id": operation_id,
             "slot": slot,
             "item": str(item)[:120],
-            "event": "user_confirmed_take",
+            "event": event,
             "created_at": now.isoformat(timespec="seconds"),
             "expires_at": (now + timedelta(days=self.RETENTION_DAYS)).isoformat(timespec="seconds"),
             "status": "pending",

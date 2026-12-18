@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import hmac
 import math
 import os
 import re
@@ -28,11 +30,15 @@ from face_memory import FaceMemory
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
-DATA_DIR = ROOT / "data"
+DATA_DIR = Path(os.getenv("LOCKER_DATA_DIR", str(ROOT / "data"))).expanduser()
 STATE_FILE = DATA_DIR / "locker_state.json"
 PINEACAM_MEMORY_FILE = Path(os.getenv("PINEACAM_MEMORY_FILE", str(DATA_DIR / "locker_memory.json"))).expanduser()
 HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "8000"))
+AGENT_HOST = os.getenv("AGENT_HOST", "127.0.0.1")
+AGENT_PORT = int(os.getenv("AGENT_PORT", "8134"))
+AGENT_API_TOKEN = os.getenv("AGENT_API_TOKEN", "").strip()
+AGENT_SOURCE = "Agent 视觉模块报告（未经柜内传感器二次验证）"
 
 
 def frame(message_type: int, slot: int, door: int, lamp: int) -> str:
@@ -166,6 +172,7 @@ class LockerApp:
         }
         self.action_count = 0
         self.history: list[dict[str, Any]] = []
+        self.agent_request_receipts: dict[str, dict[str, Any]] = {}
         self.tasks: list[dict[str, Any]] = []
         self.door_expected: dict[int, bool | None] = {slot: None for slot in range(1, 5)}
         self.door_open_since: dict[int, str | None] = {slot: None for slot in range(1, 5)}
@@ -271,6 +278,12 @@ class LockerApp:
             history = saved.get("history", [])
             if isinstance(history, list):
                 self.history = [row for row in history if isinstance(row, dict)][-2000:]
+            receipts = saved.get("agent_request_receipts", {})
+            if isinstance(receipts, dict):
+                self.agent_request_receipts = {
+                    str(key): value for key, value in receipts.items()
+                    if isinstance(key, str) and isinstance(value, dict)
+                }
             tasks = saved.get("tasks", [])
             if isinstance(tasks, list):
                 self.tasks = [row for row in tasks if isinstance(row, dict)][-100:]
@@ -305,6 +318,7 @@ class LockerApp:
             "action_count": self.action_count,
             "nutrition": self.nutrition,
             "history": self.history[-2000:],
+            "agent_request_receipts": self.agent_request_receipts,
             "tasks": self.tasks[-100:],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         memory = {
@@ -833,7 +847,11 @@ class LockerApp:
             "notice": "条码资料来自社区食品数据库；请对照包装标签核实。",
         }
 
-    def confirm_inventory(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def confirm_inventory(self, payload: dict[str, Any], *, source: str | None = None,
+                           occurred_at: str | None = None,
+                           photo_event: str = "user_confirmed_take",
+                           agent_event_id: str | None = None,
+                           agent_request_fingerprint: str | None = None) -> dict[str, Any]:
         with self.lock:
             operation = payload.get("operation")
             try:
@@ -869,8 +887,9 @@ class LockerApp:
                 current["desc"] = str(payload.get("desc", current.get("desc", "")))[:300]
                 if expiry:
                     current["expiry_date"] = expiry
-                current["updated_at"] = self._timestamp()
-                message = f"已确认存入{quantity}件{item}到{slot}号格。"
+                current["updated_at"] = occurred_at or self._timestamp()
+                message = (f"Agent报告放入{quantity}件{item}到{slot}号格。" if source else
+                           f"已确认存入{quantity}件{item}到{slot}号格。")
             else:
                 if current["item"] != item or current["quantity"] < quantity:
                     raise ValueError(f"{slot}号格没有足够的{item}；库存未变更")
@@ -880,8 +899,9 @@ class LockerApp:
                     current["category"] = ""
                     current["desc"] = ""
                     current["expiry_date"] = ""
-                current["updated_at"] = self._timestamp()
-                message = f"用户已确认取出{quantity}件{item}，库存已更新。"
+                current["updated_at"] = occurred_at or self._timestamp()
+                message = (f"Agent报告检测到取出{quantity}件{item}，库存已更新。" if source else
+                           f"用户已确认取出{quantity}件{item}，库存已更新。")
             operation_id = uuid.uuid4().hex
             task = self._active_task(slot) if operation == "take" else None
             event = {
@@ -890,11 +910,14 @@ class LockerApp:
                 "slot": slot,
                 "item": item,
                 "quantity": quantity,
-                "time": self._timestamp(),
+                "time": occurred_at or self._timestamp(),
                 "result": message,
-                "source": "模拟模式·用户确认" if not isinstance(self.hardware, SerialHardwareAdapter) else "串口模式·用户确认",
+                "source": source or ("模拟模式·用户确认" if not isinstance(self.hardware, SerialHardwareAdapter)
+                                      else "串口模式·用户确认"),
                 "task_id": task["id"] if task else None,
             }
+            if agent_event_id:
+                event["agent_event_id"] = agent_event_id
             self.history.append(event)
             self.history = self.history[-2000:]
             face_record = None
@@ -903,12 +926,20 @@ class LockerApp:
                     task["status"] = "finished"
                     task["finished_at"] = self._timestamp()
                 try:
-                    face_record = face_memory.schedule(slot, item, operation_id)
+                    face_record = face_memory.schedule(slot, item, operation_id, event=photo_event)
                     if face_record:
                         event["photo_record_id"] = face_record["id"]
                 except Exception as exc:
-                    self.log("photo_capture", f"取物已确认，但本机照片记录失败：{exc}", slot=slot, operation_id=operation_id)
-            self.log("inventory", message, slot=slot, item=item, operation=operation, operation_id=operation_id)
+                    self.log("photo_capture", f"取物已确认，但本机照片记录失败：{exc}", slot=slot,
+                             operation_id=operation_id)
+            self.log("inventory", message, slot=slot, item=item, operation=operation,
+                     operation_id=operation_id)
+            if agent_event_id and agent_request_fingerprint:
+                self.agent_request_receipts[agent_event_id] = {
+                    "fingerprint": agent_request_fingerprint,
+                    "response": {"ok": True, "event_id": agent_event_id},
+                    "recorded_at": self._timestamp(),
+                }
             self._persist_state()
             return {"reply": message, "state": self.state(), "inventory": self.pineacam_inventory(),
                     "event": dict(event), "face_record": face_record}
@@ -1067,7 +1098,170 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+
+class AgentInventoryHandler(BaseHTTPRequestHandler):
+    """Authenticated LAN bridge for the external Agent inventory contract."""
+
+    def _send(self, status: int, payload: Any) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _authorized(self) -> bool:
+        if not AGENT_API_TOKEN:
+            self._send(503, {"ok": False, "error": "Agent 接口未配置 AGENT_API_TOKEN"})
+            return False
+        supplied = self.headers.get("Authorization", "")
+        expected = "Bearer " + AGENT_API_TOKEN
+        if not hmac.compare_digest(supplied, expected):
+            self._send(401, {"ok": False, "error": "Agent 接口认证失败"})
+            return False
+        return True
+
+    @staticmethod
+    def _time_text(value: Any) -> str:
+        if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", value):
+            raise ValueError("time 必须使用 YYYY-MM-DD HH:mm:ss")
+        try:
+            datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+        except ValueError as exc:
+            raise ValueError("time 不是有效日期时间") from exc
+        return value
+
+    @staticmethod
+    def _inventory_rows(box: int | None) -> list[dict[str, Any]]:
+        rows = []
+        with app.lock:
+            for slot, item in app.slots.items():
+                quantity = int(item.get("quantity", 0))
+                name = str(item.get("item", "")).strip()
+                if (box is not None and slot != box) or not name or quantity <= 0:
+                    continue
+                timestamp = str(item.get("updated_at", ""))
+                try:
+                    timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M:%S")
+                except ValueError:
+                    timestamp = ""
+                rows.append({"box": slot, "name": name, "quantity": quantity, "time": timestamp})
+        return rows
+
+    def do_GET(self) -> None:
+        if not self._authorized():
+            return
+        parsed = urlparse(self.path)
+        if parsed.path != "/agent/inventory":
+            self._send(404, {"ok": False, "error": "没有找到这个地址"})
+            return
+        values = parse_qs(parsed.query).get("box", [])
+        box = None
+        if values:
+            if len(values) != 1 or not re.fullmatch(r"[1-4]", values[0]):
+                self._send(400, {"ok": False, "error": "box 必须是 1-4 的整数"})
+                return
+            box = int(values[0])
+        self._send(200, self._inventory_rows(box))
+
+    def do_POST(self) -> None:
+        if not self._authorized():
+            return
+        path = urlparse(self.path).path
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 0 or length > 65536:
+                raise ValueError("请求体过大")
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(payload, dict):
+                raise ValueError("请求体必须是 JSON 对象")
+            if path == "/agent/inventory/read":
+                raw_box = payload.get("box")
+                if raw_box is None:
+                    box = None
+                elif type(raw_box) is int and 1 <= raw_box <= 4:
+                    box = raw_box
+                else:
+                    raise ValueError("box 必须是 1-4 的整数")
+                self._send(200, self._inventory_rows(box))
+                return
+            if path != "/agent/inventory":
+                self._send(404, {"ok": False, "error": "没有找到这个地址"})
+                return
+            box = payload.get("box")
+            quantity = payload.get("quantity")
+            name = payload.get("name")
+            status = payload.get("status")
+            event_id = payload.get("event_id") or self.headers.get("Idempotency-Key", "")
+            occurred_at = self._time_text(payload.get("time"))
+            if type(box) is not int or not 1 <= box <= 4:
+                raise ValueError("box 必须是 1-4 的整数")
+            if type(quantity) is not int or not 1 <= quantity <= 100000:
+                raise ValueError("quantity 必须是 1-100000 的整数")
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+                raise ValueError("name 必须是 1-120 个字符")
+            if status not in {"in", "out"}:
+                raise ValueError("status 必须是 in 或 out")
+            if event_id and (not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", event_id)):
+                raise ValueError("event_id 必须为 1-128 位字母、数字或 . _ : -")
+            normalized = {"box": box, "status": status, "name": name.strip(),
+                          "quantity": quantity, "time": occurred_at}
+            fingerprint = hashlib.sha256(json.dumps(
+                normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")).hexdigest()
+            receipt_id = event_id or f"legacy:{fingerprint}"
+            with app.lock:
+                receipt = app.agent_request_receipts.get(receipt_id)
+                if receipt:
+                    if not hmac.compare_digest(str(receipt.get("fingerprint", "")), fingerprint):
+                        self._send(409, {"ok": False, "error": "event_id 已用于不同内容"})
+                        return
+                    response = dict(receipt.get("response", {"ok": True, "event_id": receipt_id}))
+                    response["duplicate"] = True
+                    self._send(200, response)
+                    return
+                app.confirm_inventory(
+                    {"operation": "store" if status == "in" else "take",
+                     "slot": box, "item": name.strip(), "quantity": quantity},
+                    source=AGENT_SOURCE, occurred_at=occurred_at,
+                    photo_event="agent_reported_take",
+                    agent_event_id=receipt_id,
+                    agent_request_fingerprint=fingerprint,
+                )
+            self._send(200, {"ok": True, "event_id": receipt_id})
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            self._send(400, {"ok": False, "error": str(exc)})
+        except Exception:
+            self._send(500, {"ok": False, "error": "库存处理失败，请检查本机服务日志"})
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        return
+
+
 if __name__ == "__main__":
     print(f"AI 智能储物柜运行在 http://{HOST}:{PORT}/")
     print(f"硬件模式：{app.state()['hardware_mode']}")
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    agent_server = None
+    if AGENT_API_TOKEN:
+        try:
+            agent_server = ThreadingHTTPServer((AGENT_HOST, AGENT_PORT), AgentInventoryHandler)
+            threading.Thread(target=agent_server.serve_forever, daemon=True, name="agent-inventory-api").start()
+            print(f"Agent 库存接口运行在 http://{AGENT_HOST}:{AGENT_PORT}/agent/inventory")
+        except OSError as exc:
+            print(f"Agent 库存接口启动失败：{exc}")
+            if agent_server:
+                agent_server.server_close()
+                agent_server = None
+    else:
+        print("Agent 库存接口未启动；配置 AGENT_API_TOKEN 后可启用。")
+    web_server = ThreadingHTTPServer((HOST, PORT), Handler)
+    try:
+        web_server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        web_server.server_close()
+        if agent_server:
+            agent_server.shutdown()
+            agent_server.server_close()

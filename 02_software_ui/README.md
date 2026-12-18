@@ -79,11 +79,97 @@ $env:PINEACAM_BASE_URL="https://api.modelbest.cn/v1"
 $env:PINEACAM_MODEL="MiniCPM5-1B"
 $env:MAP_API_KEY="你的 MAP API Key"
 python backend.py
-```启动时配置语义模型可使用 `PINEACAM_API_ENABLED=1`、`PINEACAM_BASE_URL`、`PINEACAM_MODEL` 和 `MAP_API_KEY`；未设置专用 `PINEACAM_API_KEY` 时会读取 `MAP_API_KEY`。视觉模型同样支持 `MAP_BASE_URL` 和 `MAP_API_KEY`；为兼容旧配置，视觉模块仍接受 `OPENBMB_BASE_URL`、`OPENBMB_API_KEY`。密钥只放在本机环境变量或配置界面，不要提交到仓库。
+```
 
-当前 Web 后端默认只绑定 `127.0.0.1`，因此松果板端不能通过局域网调用本机服务；项目还没有实现带鉴权的 CPM Harness 专用 HTTP/MCP 工具入口。上述 MAP 模型服务适配只表示应用可以按配置调用模型，不表示 Pineacam 板端、松果柜体 API 或实体 ESP32 已接入。后续板端集成应先增加经鉴权的工具服务，并按官方 Harness 工具参数格式验证网络连通、查询与控制行为。
+启动时配置语义模型可使用 `PINEACAM_API_ENABLED=1`、`PINEACAM_BASE_URL`、`PINEACAM_MODEL` 和 `MAP_API_KEY`；未设置专用 `PINEACAM_API_KEY` 时会读取 `MAP_API_KEY`。视觉模型同样支持 `MAP_BASE_URL` 和 `MAP_API_KEY`；为兼容旧配置，视觉模块仍接受 `OPENBMB_BASE_URL`、`OPENBMB_API_KEY`。密钥只放在本机环境变量或配置界面，不要提交到仓库。
 
-实体硬件仍须按前述固件实测确认。个人实验台的 7 字节 UART 只作为待验证的适配方案；仓库另有 8 字节桥接协议，两者不可混用。
+## 总代理 Agent 库存接口
+
+项目提供独立的 Agent 库存 HTTP 服务，不开放主 Web 页面和柜门控制路由。主 Web 服务默认绑定 `127.0.0.1:8000`；设置 `AGENT_API_TOKEN` 后才会启动 Agent 服务，默认绑定 `127.0.0.1:8134`。Agent 接口只支持库存查询与存取事件上报。
+
+- `GET /agent/inventory`：返回非空格的数组，字段为 `box/name/quantity/time`。
+- `GET /agent/inventory?box=1`：只读指定格；空格返回 `[]`。
+- `POST /agent/inventory`：按附件协议提交 `box/status/name/quantity/time`；`status` 为 `in` 或 `out`。建议增加唯一 `event_id`，以便网络重试时可靠去重；不带 ID 的旧请求继续兼容，但使用请求内容指纹去重，完全相同的两次真实操作可能被视为重复。
+- `POST /agent/inventory/read`：CPM Harness 的 HTTP 工具查询入口。Harness 将参数以 JSON POST 发送；请求体可为 `{}` 或 `{"box":1}`，响应仍为库存数组。
+
+Agent 写入支持 `Authorization: Bearer <AGENT_API_TOKEN>` 请求头。URL 查询参数不再用于鉴权，避免令牌进入 URL 配置和代理日志。相同 `event_id`、相同请求内容会返回重复成功；相同 `event_id` 配上不同内容会返回 `409`。本地回执保存在 `LOCKER_DATA_DIR` 指定的数据目录内。`out` 只记录外部 Agent 的取出报告，并标明未经柜内传感器二次验证；它不会因开门动作触发，接口也不提供开门操作。
+
+### 不同网络的接入方式
+
+CAM 和电脑不必连同一个 Wi-Fi。按接入范围选择：
+
+1. **开发用 Tailscale 私有网络**：Windows 电脑和 CAM 都加入同一 tailnet，服务监听电脑的 Tailscale IP。它能跨不同 Wi-Fi/宽带工作，但需要 CAM 固件允许安装并运行 Tailscale；这点尚未在目标 CAM 上验证。
+2. **临时公网 HTTPS 隧道**：适合先验证 CAM 能否从另一张网调用电脑上的 Agent 接口。隧道只转发到 `127.0.0.1:8134`，主 Web 页面仍只在本机；电脑、软件和隧道进程必须保持运行。临时隧道地址会变化，只用于联调，不当作稳定生产入口。
+3. **长期云端 API／中继**：CAM 和电脑分别主动连到云端 HTTPS 服务，云端保存事件并协调电脑同步。这样无需 CAM 加入私有 VPN，也不依赖家庭路由器入站端口；本项目尚未实现云端服务、电脑端同步客户端或离线队列。
+
+不要把电脑的 `8134` 端口直接做路由器端口转发。公网调用必须使用 HTTPS 和 Bearer 请求头；不要把令牌写在 URL 中。CPM Harness 自定义 HTTP 工具支持 `headers` 字段，示例如下（将配置合并进 `/root/o5_config.json`，不要覆盖原有完整配置）：
+
+```json
+{
+  "tools": {
+    "custom": {
+      "http": [
+        {
+          "name": "locker_inventory_read",
+          "description": "只查询储物柜库存，不控制柜门。可选指定 1-4 号格。",
+          "url": "https://<隧道域名>/agent/inventory/read",
+          "headers": {"Authorization": "Bearer <临时令牌>"},
+          "parameters": {
+            "type": "object",
+            "properties": {"box": {"type": "integer", "minimum": 1, "maximum": 4}}
+          },
+          "foreground": true,
+          "background": false
+        },
+        {
+          "name": "locker_inventory_update",
+          "description": "上报已确认的存取变化；out 表示 Agent 报告取出，不代表柜内传感器已验证。",
+          "url": "https://<隧道域名>/agent/inventory",
+          "headers": {"Authorization": "Bearer <临时令牌>"},
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "event_id": {"type": "string", "minLength": 1, "maxLength": 128},
+              "box": {"type": "integer", "minimum": 1, "maximum": 4},
+              "status": {"type": "string", "enum": ["in", "out"]},
+              "name": {"type": "string"},
+              "quantity": {"type": "integer", "minimum": 1},
+              "time": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"}
+            },
+            "required": ["box", "status", "name", "quantity", "time"]
+          },
+          "foreground": true,
+          "background": false
+        }
+      ]
+    }
+  }
+}
+```
+
+先在隔离数据目录运行模拟后端，再从另一个网络访问。PowerShell 示例：
+
+```powershell
+cd 02_software_ui
+$env:HOST = "127.0.0.1"
+$env:PORT = "8133"
+$env:AGENT_HOST = "127.0.0.1"
+$env:AGENT_PORT = "8134"
+$env:HARDWARE_MODE = "sim"
+$env:LOCKER_DATA_DIR = "$env:TEMP\locker-agent-demo-data"
+$env:AGENT_API_TOKEN = [guid]::NewGuid().ToString("N")
+python backend.py
+```
+
+再开一个 PowerShell 窗口启动已安装的隧道客户端：
+
+```powershell
+cloudflared tunnel --url http://127.0.0.1:8134
+```
+
+把命令输出的临时 HTTPS 域名填入 CAM 配置；使用本次生成的 Bearer 令牌。先只查询库存，再用带唯一 `event_id` 的“演示物品”事件验证上报和重试。演示结束后停止两个进程并更换令牌。隧道公开期间，任何拿到域名的人都能尝试访问，所以令牌必须是临时随机值；不得复用 MAP Key、真实账号密码或提交到 GitHub。
+
+串口连接是另一条链路：本机软件通过 USB/COM 与 ESP32 通信。Agent 库存接口联通不代表实体柜门已经连接；真实柜门仍需核对目标 ESP32 固件与串口协议。
 
 ## 音频和视觉
 
