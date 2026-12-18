@@ -12,10 +12,12 @@ import re
 import threading
 import tempfile
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 from audio import Microphone, transcribe_wav_bytes
@@ -157,20 +159,28 @@ class LockerApp:
         self.lock = threading.RLock()
         self.doors: dict[int, bool | None] = {slot: False for slot in range(1, 5)}
         self.slots: dict[int, dict[str, Any]] = {
-            1: {"item": "", "quantity": 0, "category": "", "desc": "", "updated_at": ""},
-            2: {"item": "", "quantity": 0, "category": "", "desc": "", "updated_at": ""},
-            3: {"item": "钥匙", "quantity": 1, "category": "日用", "desc": "", "updated_at": ""},
-            4: {"item": "", "quantity": 0, "category": "", "desc": "", "updated_at": ""},
+            1: {"item": "", "tracked_item": "", "quantity": 0, "category": "", "desc": "", "updated_at": "", "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
+            2: {"item": "", "tracked_item": "", "quantity": 0, "category": "", "desc": "", "updated_at": "", "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
+            3: {"item": "钥匙", "tracked_item": "钥匙", "quantity": 1, "category": "日用", "desc": "", "updated_at": "", "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
+            4: {"item": "", "tracked_item": "", "quantity": 0, "category": "", "desc": "", "updated_at": "", "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
         }
         self.action_count = 0
+        self.history: list[dict[str, Any]] = []
+        self.tasks: list[dict[str, Any]] = []
+        self.door_expected: dict[int, bool | None] = {slot: None for slot in range(1, 5)}
+        self.door_open_since: dict[int, str | None] = {slot: None for slot in range(1, 5)}
         self._door_monitor_last: dict[int, bool | None] = {slot: None for slot in range(1, 5)}
-        self._capture_latched: dict[int, bool] = {slot: False for slot in range(1, 5)}
+        self._door_mismatch_last: dict[int, tuple[bool, bool] | None] = {slot: None for slot in range(1, 5)}
         self._door_monitor_stop = threading.Event()
+        try:
+            self.door_alert_after_seconds = max(1, min(86400, int(os.getenv("DOOR_OPEN_ALERT_SECONDS", "60"))))
+        except ValueError:
+            self.door_alert_after_seconds = 60
         self.semantic_model: PineaChatCompletions | None = None
         if os.getenv("PINEACAM_API_ENABLED", "0").lower() in {"1", "true", "yes"}:
             try:
                 self.semantic_model = PineaChatCompletions(PineaModelConfig(
-                    os.getenv("PINEACAM_BASE_URL", ""), os.getenv("PINEACAM_MODEL", ""), os.getenv("PINEACAM_API_KEY", "")
+                    os.getenv("PINEACAM_BASE_URL", os.getenv("MAP_BASE_URL", "https://api.modelbest.cn/v1")), os.getenv("PINEACAM_MODEL", ""), os.getenv("PINEACAM_API_KEY", os.getenv("MAP_API_KEY", ""))
                 ))
             except ValueError:
                 self.log("config", "松果模型 API 环境配置不完整，继续使用本地规则")
@@ -187,52 +197,47 @@ class LockerApp:
             self.hardware = SimulatedHardwareAdapter(self.doors)
 
     def start_door_monitor(self) -> None:
-        if isinstance(self.hardware, SerialHardwareAdapter):
-            threading.Thread(target=self._door_monitor_loop, daemon=True, name="locker-door-monitor").start()
+        threading.Thread(target=self._door_monitor_loop, daemon=True, name="locker-door-monitor").start()
 
-    def _register_open_transition(self, slot: int, previous_open: bool | None) -> dict[str, Any] | None:
-        if self.doors.get(slot) is False:
-            self._capture_latched[slot] = False
-            return None
-        if previous_open is not False or self._capture_latched.get(slot, False):
-            return None
-        inventory = self.slots[slot]
-        if not inventory.get("item") or int(inventory.get("quantity", 0)) <= 0:
-            return None
-        self._capture_latched[slot] = True
-        record = face_memory.schedule(slot, str(inventory.get("item", "")))
-        if record:
-            self.log("face_capture", "检测到有库存柜格从关闭变为打开，已启动本地抓拍",
-                     slot=slot, record_id=record["id"])
-        return record
+    @staticmethod
+    def _timestamp() -> str:
+        return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    def _observe_door(self, slot: int, opened: bool | None) -> None:
+        self.doors[slot] = opened
+        self._door_monitor_last[slot] = opened
+        if opened is True:
+            if not self.door_open_since.get(slot):
+                self.door_open_since[slot] = self._timestamp()
+        else:
+            self.door_open_since[slot] = None
+        expected = self.door_expected.get(slot)
+        mismatch = (expected, opened) if expected is not None and opened is not None and expected != opened else None
+        if mismatch and self._door_mismatch_last.get(slot) != mismatch:
+            self.log("door_mismatch", f"{slot}号门的实际反馈与最近操作目标不一致，请检查", slot=slot,
+                     expected_open=expected, actual_open=opened)
+        self._door_mismatch_last[slot] = mismatch
 
     def _door_monitor_loop(self) -> None:
         try:
-            interval = max(0.2, min(10.0, float(os.getenv("DOOR_POLL_INTERVAL_SECONDS", "1.0"))))
+            interval = max(0.5, min(10.0, float(os.getenv("DOOR_POLL_INTERVAL_SECONDS", "1.0"))))
         except ValueError:
             interval = 1.0
         while not self._door_monitor_stop.wait(interval):
-            if not isinstance(self.hardware, SerialHardwareAdapter):
-                return
             for slot in range(1, 5):
-                with self.lock:
-                    inventory = self.slots[slot]
-                    occupied = bool(inventory.get("item")) and int(inventory.get("quantity", 0)) > 0
-                    if not occupied:
-                        self._door_monitor_last[slot] = self.doors.get(slot)
-                        continue
-                    previous = self._door_monitor_last[slot]
                 try:
                     status = self.hardware.query_door(slot)
                 except Exception:
                     with self.lock:
-                        self.doors[slot] = None
-                        self.log("door_monitor", "门磁轮询失败，状态未知", slot=slot)
-                    continue
+                        if self.doors.get(slot) is not None:
+                            self.doors[slot] = None
+                            self.log("door_monitor", "门磁查询失败，当前门状态未知", slot=slot)
+                        continue
                 with self.lock:
-                    self.doors[slot] = status["open"]
-                    self._door_monitor_last[slot] = status["open"]
-                    self._register_open_transition(slot, previous)
+                    previous = self.doors.get(slot)
+                    self._observe_door(slot, status.get("open"))
+                    if previous != status.get("open"):
+                        self._persist_state()
 
     def _load_persisted_state(self) -> None:
         try:
@@ -253,12 +258,29 @@ class LockerApp:
                     occupied = bool(saved_slot.get("occupied", bool(item)))
                     self.slots[slot] = {
                         "item": item if occupied else "",
+                        "tracked_item": str(saved_slot.get("tracked_item", item)),
                         "quantity": max(0, int(saved_slot.get("quantity", 1 if occupied else 0))) if occupied else 0,
                         "category": str(saved_slot.get("category", "")),
                         "desc": str(saved_slot.get("desc", "")),
                         "updated_at": str(saved_slot.get("updated_at", "")),
+                        "low_stock_threshold": max(0, int(saved_slot.get("low_stock_threshold", 0))),
+                        "expiry_date": str(saved_slot.get("expiry_date", "")),
+                        "expiry_alert_days": max(0, int(saved_slot.get("expiry_alert_days", 7))),
                     }
             self.action_count = max(0, int(saved.get("action_count", 0)))
+            history = saved.get("history", [])
+            if isinstance(history, list):
+                self.history = [row for row in history if isinstance(row, dict)][-2000:]
+            tasks = saved.get("tasks", [])
+            if isinstance(tasks, list):
+                self.tasks = [row for row in tasks if isinstance(row, dict)][-100:]
+            expected = saved.get("door_expected", {})
+            opened_since = saved.get("door_open_since", {})
+            for slot in range(1, 5):
+                target = expected.get(str(slot)) if isinstance(expected, dict) else None
+                self.door_expected[slot] = target if target in (True, False) else None
+                since = opened_since.get(str(slot)) if isinstance(opened_since, dict) else None
+                self.door_open_since[slot] = str(since) if since else None
             nutrition = saved.get("nutrition", {})
             if isinstance(nutrition, dict):
                 for name, record in nutrition.items():
@@ -277,9 +299,13 @@ class LockerApp:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         STATE_FILE.write_text(json.dumps({
             "doors": {str(k): {"open": v} for k, v in self.doors.items()},
+            "door_expected": {str(k): v for k, v in self.door_expected.items()},
+            "door_open_since": {str(k): v for k, v in self.door_open_since.items()},
             "slots": {str(k): v for k, v in self.slots.items()},
             "action_count": self.action_count,
             "nutrition": self.nutrition,
+            "history": self.history[-2000:],
+            "tasks": self.tasks[-100:],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         memory = {
             str(slot): {
@@ -296,8 +322,85 @@ class LockerApp:
         PINEACAM_MEMORY_FILE.parent.mkdir(parents=True, exist_ok=True)
         PINEACAM_MEMORY_FILE.write_text(json.dumps(memory, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    def _task_status(self, task: dict[str, Any]) -> str:
+        if task.get("status") == "finished":
+            return "finished"
+        if not task.get("task_done"):
+            return "active"
+        try:
+            unlocked = datetime.fromisoformat(str(task.get("unlock_at", ""))) <= datetime.now(timezone.utc)
+        except (TypeError, ValueError):
+            unlocked = False
+        return "ready" if unlocked else "waiting_time"
+
+    def _active_task(self, slot: int) -> dict[str, Any] | None:
+        for task in reversed(self.tasks):
+            if int(task.get("slot", 0)) == slot and self._task_status(task) != "finished":
+                return task
+        return None
+
+    def _alerts(self) -> list[dict[str, Any]]:
+        alerts: list[dict[str, Any]] = []
+        today = date.today()
+        for slot, item in self.slots.items():
+            quantity = int(item.get("quantity", 0))
+            threshold = int(item.get("low_stock_threshold", 0))
+            name = str(item.get("item") or item.get("tracked_item", ""))
+            if name and quantity < threshold:
+                alerts.append({"type": "low_stock", "slot": slot, "item": name,
+                               "message": f"{slot}号格的{name}仅剩{quantity}件，低于提醒值{threshold}，请补充。"})
+            expiry = str(item.get("expiry_date", ""))
+            if name and expiry:
+                try:
+                    expiry_day = date.fromisoformat(expiry)
+                    days_left = (expiry_day - today).days
+                    window = int(item.get("expiry_alert_days", 7))
+                    if days_left < 0:
+                        text = f"{slot}号格的{name}已于{expiry}过期，请检查。"
+                    elif days_left <= window:
+                        text = f"{slot}号格的{name}将在{days_left}天后到期（{expiry}），请留意。"
+                    else:
+                        text = ""
+                    if text:
+                        alerts.append({"type": "expired" if days_left < 0 else "expiring",
+                                       "slot": slot, "item": name, "message": text})
+                except ValueError:
+                    pass
+        for slot, opened in self.doors.items():
+            if opened is None:
+                if isinstance(self.hardware, SerialHardwareAdapter):
+                    alerts.append({"type": "door_unknown", "slot": slot, "message": f"{slot}号门磁状态未知，当前无法核验门状态。"})
+                continue
+            expected = self.door_expected.get(slot)
+            if expected is not None and opened != expected:
+                alerts.append({"type": "door_mismatch", "slot": slot,
+                               "message": f"{slot}号门实际状态与最近操作记录不一致，请检查。"})
+            if opened:
+                try:
+                    since = datetime.fromisoformat(str(self.door_open_since.get(slot)))
+                    seconds = max(0, int((datetime.now(timezone.utc) - since).total_seconds()))
+                except (TypeError, ValueError):
+                    seconds = 0
+                if seconds >= self.door_alert_after_seconds:
+                    alerts.append({"type": "door_open_long", "slot": slot,
+                                   "message": f"{slot}号门已打开{seconds}秒，请检查是否需要关门。"})
+        return alerts
+
     def state(self) -> dict[str, Any]:
         with self.lock:
+            door_open_seconds: dict[str, int | None] = {}
+            for slot in range(1, 5):
+                since = self.door_open_since.get(slot)
+                try:
+                    seconds = max(0, int((datetime.now(timezone.utc) - datetime.fromisoformat(str(since))).total_seconds())) if since else None
+                except (TypeError, ValueError):
+                    seconds = None
+                door_open_seconds[str(slot)] = seconds
+            task_rows = []
+            for task in self.tasks[-100:]:
+                row = dict(task)
+                row["status"] = self._task_status(task)
+                task_rows.append(row)
             return {
                 "hardware_mode": "serial" if isinstance(self.hardware, SerialHardwareAdapter) else "sim",
                 "protocol": "pinea-7byte-v1",
@@ -305,9 +408,15 @@ class LockerApp:
                 "serial_port": getattr(self.hardware, "port", None),
                 "serial_baud": getattr(self.hardware, "baud", None),
                 "doors": {str(k): {"open": v} for k, v in self.doors.items()},
+                "door_expected": {str(k): v for k, v in self.door_expected.items()},
+                "door_open_seconds": door_open_seconds,
+                "door_alert_after_seconds": self.door_alert_after_seconds,
                 "slots": {str(k): v.copy() for k, v in self.slots.items()},
                 "action_count": self.action_count,
                 "nutrition": {name: value.copy() for name, value in self.nutrition.items()},
+                "history_count": len(self.history),
+                "tasks": task_rows,
+                "alerts": self._alerts(),
                 "logs": self.logs[-30:],
             }
 
@@ -363,6 +472,106 @@ class LockerApp:
             "contract": "Chat Completions -> {action: query|open|close|clarify, box: 1..4|null}",
         }
 
+    def search_memory(self, item: str = "", slot: int | None = None) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = list(reversed(self.history))
+            if item:
+                needle = item.casefold()
+                rows = [row for row in rows if needle in str(row.get("item", "")).casefold()]
+            if slot is not None:
+                rows = [row for row in rows if int(row.get("slot", 0)) == slot]
+            return rows[:200]
+
+    def set_inventory_reminders(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            slot = int(payload.get("slot", 0))
+            if slot not in self.slots:
+                raise ValueError("格号必须是 1-4")
+            try:
+                threshold = int(payload.get("low_stock_threshold", 0))
+                days = int(payload.get("expiry_alert_days", 7))
+            except (TypeError, ValueError):
+                raise ValueError("库存提醒值和临期天数必须是整数")
+            if not 0 <= threshold <= 100000 or not 0 <= days <= 365:
+                raise ValueError("库存提醒值需为 0-100000，临期提醒天数需为 0-365")
+            expiry = str(payload.get("expiry_date", "")).strip()
+            if expiry:
+                try:
+                    date.fromisoformat(expiry)
+                except ValueError:
+                    raise ValueError("有效期请使用 YYYY-MM-DD 日期")
+            self.slots[slot]["low_stock_threshold"] = threshold
+            if self.slots[slot].get("item"):
+                self.slots[slot]["tracked_item"] = self.slots[slot]["item"]
+            self.slots[slot]["expiry_alert_days"] = days
+            self.slots[slot]["expiry_date"] = expiry
+            self._persist_state()
+            return {"state": self.state(), "message": f"已保存{slot}号格的库存与有效期提醒。"}
+
+    def create_task(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            try:
+                slot = int(payload.get("slot", 0))
+                minutes = float(payload.get("duration_minutes", 0))
+            except (TypeError, ValueError):
+                raise ValueError("请指定有效的格号和等待分钟数")
+            name = str(payload.get("name", "")).strip()[:80]
+            if slot not in self.slots or not name or not math.isfinite(minutes) or not 0 <= minutes <= 1440:
+                raise ValueError("请填写任务名、1-4号格和 0-1440 分钟等待时间")
+            inventory = self.slots[slot]
+            if not inventory.get("item") or int(inventory.get("quantity", 0)) <= 0:
+                raise ValueError(f"{slot}号格还没有登记物品；请先点击“确认存入”")
+            if self.doors.get(slot) is not False:
+                raise ValueError(f"请先确认{slot}号格门已关闭，再开始任务锁定")
+            if self._active_task(slot):
+                raise ValueError(f"{slot}号格已有未完成任务")
+            now = datetime.now(timezone.utc)
+            task = {
+                "id": uuid.uuid4().hex,
+                "name": name,
+                "slot": slot,
+                "item": str(inventory.get("item", "")),
+                "created_at": now.isoformat(timespec="seconds"),
+                "unlock_at": (now + timedelta(minutes=minutes)).isoformat(timespec="seconds"),
+                "task_done": False,
+                "status": "active",
+            }
+            self.tasks.append(task)
+            self._persist_state()
+            self.log("task_start", f"已开始任务锁定：{name}（{slot}号格，{minutes:g}分钟）", slot=slot, task_id=task["id"])
+            return {"task": {**task}, "state": self.state(), "message": "任务已开始；等待时间结束并标记任务完成后，才可手动申请开门。"}
+
+    def complete_task(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            task_id = str(payload.get("task_id", ""))
+            task = next((row for row in self.tasks if row.get("id") == task_id), None)
+            if not task or self._task_status(task) == "finished":
+                raise ValueError("找不到可完成的任务")
+            try:
+                unlock_at = datetime.fromisoformat(str(task.get("unlock_at", "")))
+            except (TypeError, ValueError):
+                raise ValueError("任务计时记录无效，暂不能标记任务完成")
+            if unlock_at > datetime.now(timezone.utc):
+                raise ValueError("任务等待时间尚未结束，暂不能标记任务完成")
+            task["task_done"] = True
+            task["completed_at"] = self._timestamp()
+            status = self._task_status(task)
+            self._persist_state()
+            self.log("task_complete", f"已标记任务完成：{task.get('name', '')}", slot=task["slot"], task_id=task_id)
+            message = "任务完成，已获得开门资格；请再点击“任务完成，申请开门”。" if status == "ready" else "已记录任务完成；等待时间未结束，时间到后即可申请开门。"
+            return {"task": {**task, "status": status}, "state": self.state(), "message": message}
+
+    def _open_block_reason(self, slot: int) -> str | None:
+        task = self._active_task(slot)
+        if not task:
+            return None
+        status = self._task_status(task)
+        if status == "ready":
+            return None
+        if status == "waiting_time":
+            return f"{slot}号格任务已标记完成，但等待时间尚未结束；暂不能开门。"
+        return f"{slot}号格正在执行“{task.get('name', '任务')}”；等待时间结束并点击“标记任务完成”后才可开门。"
+
     def log(self, event: str, message: str, **extra: Any) -> None:
         self.logs.append({"time": time.strftime("%H:%M:%S"), "event": event, "message": message, **extra})
         self.logs = self.logs[-100:]
@@ -402,12 +611,20 @@ class LockerApp:
         take_words = ("取出", "拿出", "拿走", "给我", "取一下")
         door_request = any(word in text for word in ("门", "柜门", "开着", "关着", "开门", "关门", "打开", "关闭", "柜门状态"))
         if self.semantic_model and door_request:
+            is_query = any(word in text for word in ("吗", "是否", "开着", "关着", "开了吗", "关了吗", "状态", "看看", "查一下", "有没有关", "有没有开", "开没开")) or text.endswith(("？", "?"))
+            mentions_open = any(word in text for word in ("打开", "开门", "开启", "解锁"))
+            mentions_close = any(word in text for word in ("关上", "关好", "关闭", "关门"))
+            if is_query:
+                if explicit_slot and not ((mentions_open or mentions_close) and any(word in text for word in ("要不要", "能不能", "可以吗", "是否打开", "是否关闭"))):
+                    return {"intent": "query_door", "slot": explicit_slot, "reply": f"正在查询{explicit_slot}号门，不会执行门动作。", "semantic_source": "local-safety-rule"}
+                return {"intent": "clarify", "reply": "这是询问门状态还是要求执行动作？请明确说明，本次没有控制柜门。", "semantic_source": "local-safety-rule"}
             action, model_slot = self.semantic_model.interpret(text)
-            if action == "clarify" or model_slot is None:
-                return {"intent": "clarify", "reply": "松果语义模型建议先确认动作或格号；本次没有控制柜门。", "semantic_source": "pinea-model-api"}
-            mapped = {"query": "query_door", "open": "open_door", "close": "close_door"}[action]
-            return {"intent": mapped, "slot": model_slot,
-                    "reply": f"松果模型识别为{model_slot}号门的{action}操作。",
+            explicit_action = (action == "open" and mentions_open and not mentions_close) or (action == "close" and mentions_close and not mentions_open)
+            if action == "clarify" or model_slot is None or not explicit_slot or model_slot != explicit_slot or not explicit_action:
+                return {"intent": "clarify", "reply": "请明确说出格号和开门/关门动作；本次没有控制柜门。", "semantic_source": "pinea-model-api"}
+            mapped = {"open": "open_door", "close": "close_door"}[action]
+            return {"intent": mapped, "slot": explicit_slot,
+                    "reply": f"松果模型识别为{explicit_slot}号门的{action}操作。",
                     "requires_confirmation": False, "semantic_source": "pinea-model-api"}
         if not slot and any(word in text for word in ("门", "柜门")):
             return {"intent": "clarify", "reply": "请告诉我要操作几号门，例如“3号门开着吗”。"}
@@ -425,9 +642,15 @@ class LockerApp:
         if explicit_slot and ("门" in text) and is_query:
             return {"intent": "query_door", "slot": explicit_slot, "reply": f"正在查询{explicit_slot}号门，不会让门动作。"}
         if any(word in text for word in store_words):
-            return {"intent": "store_item", "slot": slot, "item": item or self.extract_item(text), "reply": "识别为存入，请确认物品和格子后提交。"}
+            item_name = item or self.extract_item(text)
+            if not slot or not item_name:
+                return {"intent": "clarify", "reply": "请明确要存入的物品名称和格号；本次没有改变库存。"}
+            return {"intent": "store_item", "slot": slot, "item": item_name, "reply": "识别为存入，请确认物品、格子和数量后提交。"}
         if any(word in text for word in take_words):
-            return {"intent": "take_item", "slot": slot, "item": item or self.extract_item(text), "reply": "识别为取出，请确认取出后更新库存。"}
+            item_name = item or self.extract_item(text)
+            if not slot or not item_name:
+                return {"intent": "clarify", "reply": "请明确要取出的物品名称和格号；本次没有改变库存。"}
+            return {"intent": "take_item", "slot": slot, "item": item_name, "reply": "识别为取出，请确认物品、格子和数量后更新库存。"}
         if item or any(word in text for word in ("在哪", "哪里", "位置")):
             if item_slot:
                 return {"intent": "query_item", "slot": item_slot, "item": item, "reply": f"{item}在{item_slot}号格。"}
@@ -447,55 +670,55 @@ class LockerApp:
             intent = result["intent"]
             if intent == "query_door":
                 slot = result["slot"]
-                previous_state = self.doors[slot]
                 try:
                     hardware = self.hardware.query_door(slot)
                 except Exception:
                     if isinstance(self.hardware, SerialHardwareAdapter):
                         self.doors[slot] = None
                     raise
-                self._door_monitor_last[slot] = hardware["open"]
-                face_record = self._register_open_transition(slot, previous_state)
-                if face_record:
-                    result["face_record"] = face_record
-                result["reply"] = f"{slot}号门目前{'开着' if hardware['open'] else '关着'}，门没有动作。"
+                self._observe_door(slot, hardware["open"])
+                result["reply"] = f"{slot}号门目前{'开着' if hardware['open'] else '关着'}，本次只查询，门没有动作。"
                 result["hardware"] = hardware
-            elif intent == "open_door":
-                # 明确动作命令直接执行；查询命令永远不会进入这里。
-                slot = result["slot"]
-                previous_state = self.doors[slot]
-                try:
-                    hardware = self.hardware.open_door(slot)
-                except Exception:
-                    if isinstance(self.hardware, SerialHardwareAdapter):
-                        self.doors[slot] = None
-                    raise
-                baseline = hardware.get("previous_open", previous_state)
-                changed = baseline is False and hardware["open"] is True
-                self.doors[slot] = hardware["open"]
-                if changed:
-                    self.action_count += 1
-                result["reply"] = f"已确认打开{slot}号门（门磁已反馈）。"
-                result["hardware"] = hardware
-                self._door_monitor_last[slot] = hardware["open"]
-                face_record = self._register_open_transition(slot, baseline)
-                result["face_record"] = face_record
-                self.log("open_door", result["reply"], slot=slot)
                 self._persist_state()
+            elif intent == "open_door":
+                slot = result["slot"]
+                blocked = self._open_block_reason(slot)
+                if blocked:
+                    self.log("open_blocked", blocked, slot=slot)
+                    result = {"intent": "blocked", "slot": slot, "reply": blocked}
+                else:
+                    previous_state = self.doors[slot]
+                    self.door_expected[slot] = True
+                    try:
+                        hardware = self.hardware.open_door(slot)
+                    except Exception:
+                        if isinstance(self.hardware, SerialHardwareAdapter):
+                            self.doors[slot] = None
+                        self._persist_state()
+                        raise
+                    baseline = hardware.get("previous_open", previous_state)
+                    changed = baseline is False and hardware["open"] is True
+                    self._observe_door(slot, hardware["open"])
+                    if changed:
+                        self.action_count += 1
+                    result["reply"] = f"已确认打开{slot}号门；开门不代表物品已取走。"
+                    result["hardware"] = hardware
+                    self.log("open_door", result["reply"], slot=slot)
+                    self._persist_state()
             elif intent == "close_door":
                 slot = result["slot"]
                 previous_state = self.doors[slot]
+                self.door_expected[slot] = False
                 try:
                     hardware = self.hardware.close_door(slot)
                 except Exception:
                     if isinstance(self.hardware, SerialHardwareAdapter):
                         self.doors[slot] = None
+                    self._persist_state()
                     raise
                 baseline = hardware.get("previous_open", previous_state)
                 changed = baseline is True and hardware["open"] is False
-                self.doors[slot] = hardware["open"]
-                self._door_monitor_last[slot] = hardware["open"]
-                self._capture_latched[slot] = False
+                self._observe_door(slot, hardware["open"])
                 if changed:
                     self.action_count += 1
                 result["reply"] = f"已确认关闭{slot}号门（门磁已反馈）。"
@@ -613,34 +836,83 @@ class LockerApp:
     def confirm_inventory(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
             operation = payload.get("operation")
-            slot = int(payload.get("slot", 0))
+            try:
+                slot = int(payload.get("slot", 0))
+                quantity = int(payload.get("quantity", 1))
+            except (TypeError, ValueError):
+                raise ValueError("格号和数量必须是整数")
             item = str(payload.get("item", "")).strip()
-            quantity = max(1, int(payload.get("quantity", 1)))
-            if slot not in self.slots or not item or operation not in {"store", "take"}:
-                raise ValueError("请提供正确的存取操作、物品和 1-4 号格")
+            if slot not in self.slots or not item or operation not in {"store", "take"} or quantity < 1:
+                raise ValueError("请提供正确的存取操作、物品和 1-4 号格，数量至少为 1")
             current = self.slots[slot]
+            active_task = self._active_task(slot)
+            if operation == "take" and active_task:
+                if self._task_status(active_task) != "ready":
+                    raise ValueError(f"{slot}号格的任务尚未完成解锁步骤，当前不能确认取出")
+                if self.doors.get(slot) is not True:
+                    raise ValueError(f"{slot}号格门尚未确认打开，不能确认取出")
             if operation == "store":
                 if current["item"] and current["item"] != item:
                     raise ValueError(f"{slot}号格已有{current['item']}，不能直接混放")
+                expiry = str(payload.get("expiry_date", "")).strip()
+                if expiry:
+                    try:
+                        date.fromisoformat(expiry)
+                    except ValueError:
+                        raise ValueError("有效期请使用 YYYY-MM-DD 日期")
+                if current["quantity"] > 0 and expiry and current.get("expiry_date") and expiry != current["expiry_date"]:
+                    raise ValueError("同一格已有不同有效期的同名物品；请先处理现有库存，避免覆盖日期")
                 current["item"] = item
+                current["tracked_item"] = item
                 current["quantity"] += quantity
                 current["category"] = str(payload.get("category", current.get("category", "")))[:80]
                 current["desc"] = str(payload.get("desc", current.get("desc", "")))[:300]
-                current["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                message = f"已确认把{quantity}件{item}存入{slot}号格。"
+                if expiry:
+                    current["expiry_date"] = expiry
+                current["updated_at"] = self._timestamp()
+                message = f"已确认存入{quantity}件{item}到{slot}号格。"
             else:
                 if current["item"] != item or current["quantity"] < quantity:
-                    raise ValueError(f"{slot}号格没有足够的{item}")
+                    raise ValueError(f"{slot}号格没有足够的{item}；库存未变更")
                 current["quantity"] -= quantity
                 if current["quantity"] == 0:
                     current["item"] = ""
                     current["category"] = ""
                     current["desc"] = ""
-                current["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                message = f"已确认取出{quantity}件{item}，库存已更新。"
-            self.log("inventory", message, slot=slot, item=item, operation=operation)
+                    current["expiry_date"] = ""
+                current["updated_at"] = self._timestamp()
+                message = f"用户已确认取出{quantity}件{item}，库存已更新。"
+            operation_id = uuid.uuid4().hex
+            task = self._active_task(slot) if operation == "take" else None
+            event = {
+                "id": operation_id,
+                "operation": operation,
+                "slot": slot,
+                "item": item,
+                "quantity": quantity,
+                "time": self._timestamp(),
+                "result": message,
+                "source": "模拟模式·用户确认" if not isinstance(self.hardware, SerialHardwareAdapter) else "串口模式·用户确认",
+                "task_id": task["id"] if task else None,
+            }
+            self.history.append(event)
+            self.history = self.history[-2000:]
+            face_record = None
+            if operation == "take":
+                if task:
+                    task["status"] = "finished"
+                    task["finished_at"] = self._timestamp()
+                try:
+                    face_record = face_memory.schedule(slot, item, operation_id)
+                    if face_record:
+                        event["photo_record_id"] = face_record["id"]
+                except Exception as exc:
+                    self.log("photo_capture", f"取物已确认，但本机照片记录失败：{exc}", slot=slot, operation_id=operation_id)
+            self.log("inventory", message, slot=slot, item=item, operation=operation, operation_id=operation_id)
             self._persist_state()
-            return {"reply": message, "state": self.state()}
+            return {"reply": message, "state": self.state(), "inventory": self.pineacam_inventory(),
+                    "event": dict(event), "face_record": face_record}
+
 
 
 app = LockerApp()
@@ -679,6 +951,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/face-records":
             self._send(200, {"records": face_memory.list_records(), "config": face_memory.status()})
+            return
+        if path == "/api/memory":
+            query = parse_qs(urlparse(self.path).query)
+            item = str((query.get("item") or [""])[0]).strip()
+            raw_slot = str((query.get("slot") or [""])[0]).strip()
+            try:
+                slot = int(raw_slot) if raw_slot else None
+            except ValueError:
+                self._send(400, {"error": "格号筛选必须是 1-4"})
+                return
+            if slot is not None and slot not in app.slots:
+                self._send(400, {"error": "格号筛选必须是 1-4"})
+                return
+            self._send(200, {"records": app.search_memory(item, slot)})
             return
         if path == "/api/face-recording/config":
             self._send(200, face_memory.status())
@@ -753,9 +1039,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"vision": result, "message": f"已识别：{result['item']}"})
                 return
             if path == "/api/inventory/confirm":
-                result = app.confirm_inventory(payload)
-                result["inventory"] = app.pineacam_inventory()
-                self._send(200, result)
+                self._send(200, app.confirm_inventory(payload))
+                return
+            if path == "/api/inventory/reminders":
+                self._send(200, app.set_inventory_reminders(payload))
+                return
+            if path == "/api/tasks":
+                self._send(200, app.create_task(payload))
+                return
+            if path == "/api/tasks/complete":
+                self._send(200, app.complete_task(payload))
                 return
             if path == "/api/nutrition/estimate":
                 self._send(200, app.estimate_calories(payload))

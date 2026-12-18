@@ -99,15 +99,16 @@ class FaceMemory:
             temporary.replace(self.config_path)
             return self.status()
 
-    def schedule(self, slot: int, item: str) -> dict[str, Any] | None:
+    def schedule(self, slot: int, item: str, operation_id: str) -> dict[str, Any] | None:
         if not self.enabled:
             return None
         now = self._now()
         record = {
             "id": uuid.uuid4().hex,
+            "operation_id": operation_id,
             "slot": slot,
             "item": str(item)[:120],
-            "event": "occupied_door_opened",
+            "event": "user_confirmed_take",
             "created_at": now.isoformat(timespec="seconds"),
             "expires_at": (now + timedelta(days=self.RETENTION_DAYS)).isoformat(timespec="seconds"),
             "status": "pending",
@@ -117,42 +118,25 @@ class FaceMemory:
             records = self._read()
             records.append(record)
             self._write(records)
-        threading.Thread(target=self._capture, args=(record["id"],), daemon=True, name=f"face-capture-{record['id'][:8]}").start()
+        threading.Thread(target=self._capture, args=(record["id"],), daemon=True,
+                         name=f"take-photo-{record['id'][:8]}").start()
         return {key: value for key, value in record.items() if key != "images"}
 
     def _capture(self, record_id: str) -> None:
         try:
-            import cv2
-            import numpy as np
-            with self.capture_lock:
-                encoded_frame = self.camera.capture_jpeg(self.camera_index)
-            frame = cv2.imdecode(np.frombuffer(encoded_frame, dtype=np.uint8), cv2.IMREAD_COLOR)
-            if frame is None:
-                raise RuntimeError("图像解码失败")
             if not self.enabled:
                 self._finish(record_id, "cancelled", [])
                 return
-            height, width = frame.shape[:2]
-            model_path = Path(__file__).resolve().parent / "models" / "face_detection_yunet_2026may.onnx"
-            detector = cv2.FaceDetectorYN_create("onnx", model_path.read_bytes(), b"", (320, 320), 0.8, 0.3, 5000)
-            detector.setInputSize((width, height))
-            _, faces = detector.detect(frame)
-            if faces is None or len(faces) == 0:
-                self._finish(record_id, "no_face", [])
+            with self.capture_lock:
+                photo = self.camera.capture_jpeg(self.camera_index)
+            if not photo:
+                raise RuntimeError("摄像头没有返回照片")
+            if not self.enabled:
+                self._finish(record_id, "cancelled", [])
                 return
-            filenames: list[str] = []
-            for index, face in enumerate(faces[:5]):
-                x, y, w, h = (int(round(value)) for value in face[:4])
-                margin_x, margin_y = int(w * .2), int(h * .2)
-                left, top = max(0, x - margin_x), max(0, y - margin_y)
-                right, bottom = min(width, x + w + margin_x), min(height, y + h + margin_y)
-                ok, output = cv2.imencode(".jpg", frame[top:bottom, left:right], [cv2.IMWRITE_JPEG_QUALITY, 88])
-                if not ok:
-                    continue
-                filename = f"{record_id}-{index}.jpg"
-                (self.root / filename).write_bytes(output.tobytes())
-                filenames.append(filename)
-            self._finish(record_id, "captured" if filenames else "failed", filenames)
+            filename = f"{record_id}-0.jpg"
+            (self.root / filename).write_bytes(photo)
+            self._finish(record_id, "captured", [filename])
         except Exception:
             self._finish(record_id, "failed", [])
 
@@ -164,6 +148,10 @@ class FaceMemory:
                 if record.get("id") == record_id:
                     record["status"] = status
                     record["images"] = images
+                    if status == "captured":
+                        captured_at = self._now()
+                        record["captured_at"] = captured_at.isoformat(timespec="seconds")
+                        record["expires_at"] = (captured_at + timedelta(days=self.RETENTION_DAYS)).isoformat(timespec="seconds")
                     found = True
                     break
             if found:

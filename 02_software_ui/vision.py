@@ -1,7 +1,7 @@
-"""摄像头抓拍与可选的 MiniCPM-V 视觉识别。
+"""摄像头抓拍与可选的 MAP MiniCPM-V 视觉识别。
 
 默认 VISION_MODE=mock，方便没有摄像头或 API 密钥时演示网页流程。
-设置 VISION_MODE=api 后，需要配置 OPENBMB_API_KEY、可选 OPENBMB_BASE_URL 和 VISION_MODEL。
+设置 VISION_MODE=api 后，需要配置 MAP_API_KEY、可选 MAP_BASE_URL 和 VISION_MODEL；旧的 OPENBMB_* 环境变量仍兼容。
 """
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ from typing import Any
 class VisionClient:
     def __init__(self) -> None:
         self.mode = os.getenv("VISION_MODE", "mock").lower()
-        self.model = os.getenv("VISION_MODEL", "MiniCPM-V")
-        self.base_url = os.getenv("OPENBMB_BASE_URL", "https://api.openbmb.cn/v1")
-        self.api_key = os.getenv("OPENBMB_API_KEY", "")
+        self.model = os.getenv("VISION_MODEL", "MiniCPM-V-4.7-1B")
+        self.base_url = os.getenv("MAP_BASE_URL", os.getenv("OPENBMB_BASE_URL", "https://api.modelbest.cn/v1"))
+        self.api_key = os.getenv("MAP_API_KEY", os.getenv("OPENBMB_API_KEY", ""))
 
     def capture_jpeg(self, camera_index: int = 0) -> bytes:
         try:
@@ -50,7 +50,7 @@ class VisionClient:
                 "confidence": 0.72,
             }
         if not self.api_key:
-            raise RuntimeError("VISION_MODE=api 时必须设置 OPENBMB_API_KEY")
+            raise RuntimeError("VISION_MODE=api 时必须设置 MAP_API_KEY 或 OPENBMB_API_KEY")
         if not image:
             image = self.capture_jpeg()
         try:

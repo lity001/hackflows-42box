@@ -4,6 +4,9 @@
   const STORAGE_KEY = 'smart-locker-mvp-state-v1';
   const NUTRITION_STORAGE_KEY = 'smart-locker-nutrition-v1';
   const HABIT_STORAGE_KEY = 'smart-locker-habits-v1';
+  const LOCAL_MEMORY_KEY = 'smart-locker-local-memory-v1';
+  let localMemoryRecords = [];
+  try { localMemoryRecords = JSON.parse(localStorage.getItem(LOCAL_MEMORY_KEY) || '[]'); if (!Array.isArray(localMemoryRecords)) localMemoryRecords = []; } catch (_) { localMemoryRecords = []; }
   const initial = { lockers: Array.from({ length: 4 }, (_, i) => ({ id: i + 1, doorOpen: false, items: [] })), actionCount: 0 };
   const $ = (sel) => document.querySelector(sel);
   const els = { form: $('#command-form'), input: $('#command-input'), execute: $('#execute-button'), feedback: $('#feedback'), grid: $('#locker-grid'), template: $('#locker-template'), count: $('#action-count'), log: $('#log-list'), recentDictation: $('#recent-dictation'), recentCommand: $('#recent-command'), connection: $('#connection-label'), mode: $('#mode-pill'), record: $('#record-button'), vision: $('#vision-button'), mediaStatus: $('#media-status'), visionResult: $('#vision-result'), hardwareInfo: $('#hardware-info') };
@@ -34,11 +37,26 @@
       let items = found.items ?? found.inventory ?? found.contents ?? [];
       if (!items.length && (slot.item || slot.quantity)) items = slot.item ? [`${slot.item}${Number(slot.quantity) > 1 ? ` × ${slot.quantity}` : ''}`] : [];
       if (typeof items === 'string') items = items ? [items] : [];
-      if (!Array.isArray(items)) items = items && typeof items === 'object' ? Object.entries(items).filter(([,n]) => Number(n) > 0).map(([name,n]) => `${name} × ${n}`) : [];
+      if (!Array.isArray(items)) items = items && typeof items === 'object' ? Object.entries(items).filter(([,n]) => Number(n) > 0).map(([name,n]) => `${name}${Number(n) > 1 ? ` × ${n}` : ''}`) : [];
       const rawDoor = found.doorOpen ?? found.isOpen ?? found.open ?? door.open ?? (found.door_status === 'open' ? true : found.door_status === 'closed' ? false : null);
-      return { id, doorOpen: rawDoor === true ? true : rawDoor === false ? false : null, items: items.map(x => typeof x === 'string' ? x : `${x.name ?? x.item ?? '物品'}${x.quantity > 1 ? ` × ${x.quantity}` : ''}`) };
+      const rawQuantity = found.quantity ?? slot.quantity ?? (items.length ? items.reduce((sum, entry) => sum + Number((String(typeof entry === 'string' ? entry : entry.name ?? entry.item).match(/×\s*(\d+)/u) || [])[1] || 1), 0) : 0);
+      return {
+        ...found, ...slot,
+        id, doorOpen: rawDoor === true ? true : rawDoor === false ? false : null,
+        items: items.map(x => typeof x === 'string' ? x : `${x.name ?? x.item ?? '物品'}${x.quantity > 1 ? ` × ${x.quantity}` : ''}`),
+        tracked_item: String(found.tracked_item ?? slot.tracked_item ?? slot.item ?? ''),
+        quantity: Number(rawQuantity) || 0,
+        low_stock_threshold: Number(found.low_stock_threshold ?? slot.low_stock_threshold ?? 0),
+        expiry_date: String(found.expiry_date ?? slot.expiry_date ?? ''),
+        expiry_alert_days: Number(found.expiry_alert_days ?? slot.expiry_alert_days ?? 7)
+      };
     });
-    return { lockers, actionCount: Number(data.actionCount ?? data.action_count ?? data.actions ?? 0) };
+    return {
+      ...data, lockers, actionCount: Number(data.actionCount ?? data.action_count ?? data.actions ?? 0),
+      tasks: Array.isArray(data.tasks) ? data.tasks : [], alerts: Array.isArray(data.alerts) ? data.alerts : [],
+      door_open_seconds: data.door_open_seconds && typeof data.door_open_seconds === 'object' ? data.door_open_seconds : Number(data.door_open_seconds) || 0,
+      door_alert_after_seconds: data.door_alert_after_seconds ?? 0
+    };
   }
   function persist() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (_) {} }
   function loadNutritionRecords() {
@@ -231,18 +249,20 @@
     const list = $('#face-record-list');
     list.replaceChildren();
     if (!records.length) {
-      const empty = document.createElement('li'); empty.className = 'habit-empty'; empty.textContent = '还没有抓拍记录。格门打开且该格有登记物品时会自动触发。'; list.append(empty); return;
+      const empty = document.createElement('li'); empty.className = 'habit-empty'; empty.textContent = '还没有照片记录。启用后仅在用户确认取出时尝试本机拍照。'; list.append(empty); return;
     }
     records.forEach(record => {
       const row = document.createElement('li'); row.className = 'face-record';
       const body = document.createElement('div'); body.className = 'face-record-body';
-      const heading = document.createElement('strong'); heading.textContent = `${record.slot} 号格 · ${record.item || '有库存物品'}`;
-      const time = document.createElement('small'); time.textContent = `抓拍时间：${new Date(record.created_at).toLocaleString('zh-CN')} · 到期清理：${new Date(record.expires_at).toLocaleDateString('zh-CN')}`;
+      const heading = document.createElement('strong'); heading.textContent = `${record.slot} 号格 · ${record.item || '已确认取出'}${record.operation_id ? ` · 操作 ${record.operation_id}` : ''}`;
+      const time = document.createElement('small'); time.textContent = `抓拍时间：${new Date(record.captured_at || record.created_at).toLocaleString('zh-CN')} · 到期清理：${new Date(record.expires_at).toLocaleDateString('zh-CN')}`;
       const status = document.createElement('small');
-      status.textContent = ({ pending: '抓拍处理中…', cancelled: '抓拍已取消', captured: `已保存 ${record.images.length} 张人脸裁剪照片`, no_face: '未检测到人脸，未保存照片', failed: '抓拍失败（检查本机摄像头和 OpenCV）' })[record.status] || record.status;
-      body.append(heading, time, status); row.append(body);
+      status.textContent = ({ pending: '本机拍照处理中…', cancelled: '拍照已暂停或取消', captured: `已保存 ${(record.images || []).length} 张本机照片`, no_face: '未发现可保存的照片', failed: '拍照失败（检查本机摄像头和 OpenCV）' })[record.status] || record.status;
+      body.append(heading, time, status);
+      if (record.operation_id) { const operation = document.createElement('small'); operation.textContent = `关联操作记录：${record.operation_id}`; body.append(operation); }
+      row.append(body);
       (record.images || []).forEach((url, index) => {
-        const image = document.createElement('img'); image.src = url; image.alt = `${record.slot}号格抓拍的人脸裁剪照片 ${index + 1}`; image.loading = 'lazy'; image.className = 'face-record-photo'; row.append(image);
+        const image = document.createElement('img'); image.src = url; image.alt = `${record.slot}号格确认取出时的本机照片 ${index + 1}`; image.loading = 'lazy'; image.className = 'face-record-photo'; row.append(image);
       });
       const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'text-button'; remove.textContent = '立即删除';
       remove.addEventListener('click', async () => {
@@ -450,7 +470,7 @@
       result.textContent = err.message || '热量估算失败';
     } finally { button.disabled = false; }
   }
-  function setConnection(ok) { els.connection.textContent = localMode ? '本地调试模式' : ok ? '设备已连接' : '接口暂不可用'; els.mode.textContent = localMode ? '本地调试' : ok ? '在线' : '离线'; els.mode.className = `mode-pill ${!ok && !localMode ? 'offline' : ''}`; }
+  function setConnection(ok) { const simulated = localMode || state.hardware?.hardware_mode === 'sim'; els.connection.textContent = localMode ? '本地调试模式' : simulated ? '后端模拟模式' : ok ? '设备已连接' : '接口暂不可用'; els.mode.textContent = localMode ? '本地调试' : simulated ? '模拟模式' : ok ? '在线' : '离线'; els.mode.className = `mode-pill ${!ok && !localMode ? 'offline' : ''}`; }
   function render() {
     els.count.textContent = state.actionCount;
     els.grid.replaceChildren();
@@ -460,12 +480,15 @@
       card.querySelector('.locker-number').textContent = `格子 ${locker.id}`;
       card.querySelector('.door-badge').textContent = locker.doorOpen === null ? '门磁未知' : locker.doorOpen ? '门已打开' : '门已关闭';
       card.querySelector('.inventory-value').textContent = locker.items.length ? locker.items.join('、') : '空';
+      const reminder = card.querySelector('.reminder-summary');
+      reminder.textContent = `提醒对象 ${locker.tracked_item || locker.items[0] || '待存入物品'} · 库存低于 ${locker.low_stock_threshold} 件提醒 · 有效期 ${locker.expiry_date || '未设置'}（提前 ${locker.expiry_alert_days} 天）`;
       const actions = card.querySelector('.inventory-actions');
       actions.classList.remove('hidden');
       card.querySelector('.open-door').addEventListener('click', () => runDoorAction(locker.id, '打开'));
       card.querySelector('.close-door').addEventListener('click', () => runDoorAction(locker.id, '关闭'));
       card.querySelector('.confirm-remove').addEventListener('click', () => confirmInventory(locker.id, 'remove'));
       card.querySelector('.confirm-add').addEventListener('click', () => confirmInventory(locker.id, 'add'));
+      card.querySelector('.set-reminders').addEventListener('click', () => setInventoryReminders(locker));
       els.grid.append(card);
     });
     document.querySelectorAll('.wire-door').forEach(button => {
@@ -478,9 +501,71 @@
     });
     if (els.hardwareInfo && state.hardware) {
       const h = state.hardware;
-      els.hardwareInfo.textContent = `模式：${h.hardware_mode || 'sim'} · 协议：${h.protocol || 'pinea-7byte-v1'} · 串口：${h.serial_port || '模拟'}${h.serial_baud ? ` / ${h.serial_baud}` : ''}`;
+      els.hardwareInfo.textContent = `模式：${h.hardware_mode || 'sim'} · 协议：${h.protocol || 'pinea-7byte-v1'} · 串口：${h.serial_port || '模拟'}${h.serial_baud ? ` / ${h.serial_baud}` : ''} · 门状态与任务为软件端数据`;
     }
+    renderTaskSlotOptions();
+    renderTasks();
+    renderAlerts();
     persist();
+  }
+  function renderTaskSlotOptions() {
+    const select = $('#task-slot');
+    if (!select) return;
+    const chosen = select.value;
+    select.replaceChildren();
+    const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = '请选择格号'; select.append(placeholder);
+    const ordered = [...state.lockers].sort((a, b) => Number(Boolean(b.items.length)) - Number(Boolean(a.items.length)) || a.id - b.id);
+    ordered.forEach(locker => {
+      const option = document.createElement('option'); option.value = String(locker.id);
+      option.textContent = `${locker.id} 号格${locker.items.length ? ` · 有物品：${locker.items.join('、')}` : ' · 空格'}`;
+      select.append(option);
+    });
+    if ([...select.options].some(option => option.value === chosen)) select.value = chosen;
+  }
+  function taskRemaining(task) {
+    const unlock = Date.parse(task.unlock_at || '');
+    return Number.isFinite(unlock) ? Math.max(0, Math.ceil((unlock - Date.now()) / 1000)) : 0;
+  }
+  function taskReady(task) {
+    return task.task_done === true && task.status === 'ready' && taskRemaining(task) === 0;
+  }
+  function renderTasks() {
+    const list = $('#task-list');
+    if (!list) return;
+    list.replaceChildren();
+    const tasks = Array.isArray(state.tasks) ? state.tasks : [];
+    if (!tasks.length) { const empty = document.createElement('li'); empty.className = 'memory-empty'; empty.textContent = '当前没有任务。'; list.append(empty); return; }
+    tasks.slice().reverse().forEach(task => {
+      const row = document.createElement('li'); row.className = 'task-row';
+      const body = document.createElement('div'); body.className = 'task-copy';
+      const title = document.createElement('strong'); title.textContent = `${task.name || '专注任务'} · ${task.slot} 号格${task.item ? ` · ${task.item}` : ''}`;
+      const remaining = taskRemaining(task);
+      const status = document.createElement('small');
+      const statusText = task.status === 'finished' ? '已结束' : taskReady(task) ? '已完成，可申请开门' : task.task_done ? '完成已登记，等待服务端授权状态' : remaining > 0 ? `等待中 · 剩余 ${Math.floor(remaining / 60)}分${remaining % 60}秒` : '等待时间已到 · 请标记任务完成';
+      status.textContent = `${statusText} · ${localMode ? '本地模拟' : '软件端状态'}`;
+      body.append(title, status); row.append(body);
+      if (!task.task_done && task.status !== 'finished') {
+        const complete = document.createElement('button'); complete.type = 'button'; complete.className = 'secondary-action'; complete.textContent = '标记任务完成'; complete.disabled = remaining > 0;
+        complete.addEventListener('click', () => completeTask(task)); row.append(complete);
+      }
+      if (taskReady(task)) {
+        const request = document.createElement('button'); request.type = 'button'; request.className = 'primary-action'; request.textContent = '任务完成，申请开门';
+        request.addEventListener('click', () => requestTaskOpen(task)); row.append(request);
+      }
+      list.append(row);
+    });
+  }
+  function renderAlerts() {
+    const list = $('#alerts-list');
+    if (!list) return;
+    list.replaceChildren();
+    const alerts = Array.isArray(state.alerts) ? state.alerts : [];
+    if (!alerts.length) { const empty = document.createElement('li'); empty.className = 'memory-empty'; empty.textContent = '当前没有后端提醒。提醒状态由软件端轮询提供。'; list.append(empty); return; }
+    alerts.forEach(alert => {
+      const row = document.createElement('li'); row.className = 'alert-row';
+      row.textContent = `${alert.message || alert.type || '状态提醒'}${alert.slot ? ` · ${alert.slot} 号格` : ''}${alert.item ? ` · ${alert.item}` : ''}`;
+      list.append(row);
+    });
   }
   function addLog(message, kind = 'query') {
     const li = document.createElement('li'); li.className = 'log-entry';
@@ -512,8 +597,16 @@
     const type = String(d.type ?? d.intent ?? d.action ?? d.commandType ?? '').toLowerCase();
     const isOpen = ['open', 'unlock', 'door_open'].some(k => type.includes(k)) || d.doorAction === 'open';
     const isClose = ['close', 'door_close'].some(k => type.includes(k)) || d.doorAction === 'close';
+    const isBlocked = type.includes('blocked') || d.blocked === true;
     const lockerId = Number(d.lockerId ?? d.slot ?? d.compartmentId ?? d.doorId ?? (command.match(/(?:格|门|号)\s*([1-4一二三四])/u) || [])[1] ?? 0);
     const responseText = d.message ?? d.reply ?? d.response ?? d.answer ?? d.text;
+    if (type === 'blocked' || type === 'clarify') {
+      if (d.state) state = normalizeState(d.state);
+      render();
+      showFeedback('error', type === 'blocked' ? '开门申请被拦截' : '需要明确操作', responseText || '本次没有执行柜门动作。');
+      addLog(`未执行：${responseText || command}`, 'query');
+      return;
+    }
     if (d.state) state = normalizeState(d.state);
     else if (Array.isArray(d.lockers) || Array.isArray(d.compartments) || d.doors || d.slots) state = normalizeState(d);
     if (d.state?.hardware_mode) state.hardware = d.state;
@@ -526,7 +619,10 @@
       const trace = [h.sent_frame && `发送 ${h.sent_frame}`, h.ack_frame && `ACK ${h.ack_frame}`, h.status_frame && `STATUS ${h.status_frame}`].filter(Boolean).join(' · ');
       if (els.hardwareInfo && trace) els.hardwareInfo.textContent = `${h.hardware === 'serial' ? '实体串口' : '模拟硬件'} · ${h.protocol || 'pinea-7byte-v1'}${h.port ? ` · ${h.port}` : ''}${h.baud ? ` / ${h.baud}` : ''} · ${trace}`;
     }
-    if (isOpen || isClose) {
+    if (isBlocked) {
+      showFeedback('error', '开门申请被拦截', responseText || '该格仍处于任务锁定状态。');
+      addLog(`开门被拦截：${lockerId}号门`, 'query');
+    } else if (isOpen || isClose) {
       const confirmed = h.confirmed === true || (d.state?.hardware_mode === 'sim' && typeof h.open === 'boolean');
       const verb = isOpen ? '打开' : '关闭';
       showFeedback(confirmed ? (isOpen ? 'open' : 'query') : 'error', confirmed ? `${verb}已确认` : `${verb}状态未确认`, responseText || (confirmed ? `${lockerId}号门磁已反馈${h.open ? '打开' : '关闭'}。` : '控制未获得有效门磁反馈。'));
@@ -537,14 +633,21 @@
     }
   }
   async function runDoorAction(slot, action) {
+    if (action === '打开') {
+      const activeTask = (state.tasks || []).slice().reverse().find(task => Number(task.slot) === Number(slot) && task.status !== 'finished');
+      if (activeTask && !taskReady(activeTask)) {
+        showFeedback('error', '开门申请被拦截', `“${activeTask.name || '专注任务'}”尚未完成等待并确认；此时没有发送开门请求。`);
+        addLog(`开门被拦截：${slot}号格仍处于任务锁定`, 'query');
+        return;
+      }
+    }
     const command = `${action}${slot}号门`;
     els.input.value = command;
     els.recentCommand.textContent = command;
     els.execute.disabled = true;
     try {
-      const data = await api('/api/command', { text: command });
-      classify(data, command);
-      setConnection(true);
+      if (localMode) { const data = localCommand(command); classify(data, command); setConnection(true); }
+      else { const data = await api('/api/command', { text: command }); classify(data, command); setConnection(true); }
     } catch (err) {
       setConnection(false);
       showFeedback('error', `${action}失败`, `${err.message}；门磁状态按未知处理。`);
@@ -552,6 +655,105 @@
       render();
       addLog(`${action}失败：${slot}号门`, 'query');
     } finally { els.execute.disabled = false; }
+  }
+  async function setInventoryReminders(locker) {
+    const low = prompt(`${locker.id} 号格低库存提醒值（数量；0 表示关闭）`, String(locker.low_stock_threshold || 0));
+    if (low === null) return;
+    const threshold = Number(low);
+    if (!Number.isInteger(threshold) || threshold < 0) { showFeedback('error', '提醒设置无效', '低库存阈值必须是大于或等于 0 的整数。'); return; }
+    const expiry = prompt('有效期（YYYY-MM-DD；留空表示未设置）', locker.expiry_date || '');
+    if (expiry === null) return;
+    if (expiry && !/^\d{4}-\d{2}-\d{2}$/u.test(expiry)) { showFeedback('error', '日期格式无效', '请按 YYYY-MM-DD 输入有效期。'); return; }
+    const daysText = prompt('提前多少天提醒临期？', String(locker.expiry_alert_days ?? 7));
+    if (daysText === null) return;
+    const days = Number(daysText);
+    if (!Number.isInteger(days) || days < 0) { showFeedback('error', '提醒设置无效', '临期提醒天数必须是大于或等于 0 的整数。'); return; }
+    try {
+      if (localMode) {
+        locker.low_stock_threshold = threshold; locker.expiry_date = expiry; locker.expiry_alert_days = days;
+      } else {
+        const result = await api('/api/inventory/reminders', { slot: locker.id, low_stock_threshold: threshold, expiry_alert_days: days, expiry_date: expiry });
+        if (result.state) state = normalizeState(result.state);
+        else { locker.low_stock_threshold = threshold; locker.expiry_date = expiry; locker.expiry_alert_days = days; }
+      }
+      render(); showFeedback('inventory', '提醒已保存', `${locker.id} 号格：低库存阈值 ${threshold}，有效期 ${expiry || '未设置'}。`);
+      await refreshState();
+    } catch (error) { showFeedback('error', '提醒保存失败', error.message); }
+  }
+  async function createTask(event) {
+    event.preventDefault();
+    const name = $('#task-name').value.trim(); const slot = Number($('#task-slot').value); const duration = Number($('#task-duration').value);
+    if (!name || !Number.isInteger(slot) || slot < 1 || slot > 4 || !Number.isInteger(duration) || duration < 0 || duration > 1440) return;
+    try {
+      let task;
+      if (localMode) {
+        const locker = state.lockers[slot - 1];
+        if (!locker.items.length) throw new Error(`请先在 ${slot} 号格登记物品，再开始任务锁定。`);
+        if (locker.doorOpen !== false) throw new Error(`请先确认 ${slot} 号格门已关闭。`);
+        if ((state.tasks || []).some(entry => Number(entry.slot) === slot && entry.status !== 'finished')) throw new Error(`${slot} 号格已有未完成任务。`);
+        const now = Date.now();
+        task = { id: `local-${now}`, name, slot, item: locker.items[0] || '', created_at: new Date(now).toISOString(), unlock_at: new Date(now + duration * 60000).toISOString(), task_done: false, status: 'active' };
+        state.tasks = [...(state.tasks || []), task];
+      } else {
+        const result = await api('/api/tasks', { slot, name, duration_minutes: duration });
+        task = result.task;
+        if (result.state) state = normalizeState(result.state);
+        if (task && !(state.tasks || []).some(entry => entry.id === task.id)) state.tasks = [...(state.tasks || []), task];
+      }
+      $('#task-form').reset(); $('#task-duration').value = '25';
+      render(); showFeedback('query', '任务锁定已开始', '计时结束后请点“标记任务完成”；任务不会自动开门。');
+      await refreshState();
+    } catch (error) { showFeedback('error', '无法开始任务锁定', error.message); }
+  }
+  async function completeTask(task) {
+    if (taskRemaining(task) > 0) { showFeedback('error', '等待时间未到', '计时结束后才能标记任务完成。'); return; }
+    try {
+      if (localMode) {
+        task.task_done = true; task.status = 'ready';
+      } else {
+        const result = await api('/api/tasks/complete', { task_id: task.id });
+        if (result.state) state = normalizeState(result.state);
+        if (result.task) state.tasks = (state.tasks || []).map(entry => entry.id === result.task.id ? result.task : entry);
+      }
+      render(); showFeedback('query', '任务完成状态已提交', '如服务端确认任务已就绪，可点击“任务完成，申请开门”。');
+      await refreshState();
+    } catch (error) { showFeedback('error', '任务完成登记失败', error.message); }
+  }
+  async function requestTaskOpen(task) {
+    if (!taskReady(task)) { showFeedback('error', '暂不能申请开门', '必须等待时间结束并由服务端确认任务已完成。'); return; }
+    await runDoorAction(Number(task.slot), '打开');
+  }
+  async function refreshState() {
+    if (localMode) { render(); return; }
+    try {
+      const response = await fetch('/api/state', { cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || data.error || `请求失败（${response.status}）`);
+      state = normalizeState(data); state.hardware = data; setConnection(true); render();
+    } catch (_) { setConnection(false); }
+  }
+  async function queryMemory(event) {
+    event.preventDefault();
+    const item = $('#memory-item-filter').value.trim(); const slot = $('#memory-slot-filter').value;
+    const results = $('#memory-results'); results.replaceChildren();
+    try {
+      let records;
+      if (localMode) records = localMemoryRecords.slice();
+      else {
+        const query = new URLSearchParams(); if (item) query.set('item', item); if (slot) query.set('slot', slot);
+        const response = await fetch(`/api/memory?${query.toString()}`, { cache: 'no-store' });
+        const data = await response.json(); if (!response.ok) throw new Error(data.message || data.error || `请求失败（${response.status}）`);
+        records = Array.isArray(data.records) ? data.records : [];
+      }
+      records = records.filter(record => (!item || String(record.item || '').includes(item)) && (!slot || Number(record.slot) === Number(slot)));
+      if (!records.length) { const empty = document.createElement('li'); empty.className = 'memory-empty'; empty.textContent = '没有符合条件的存取记录。'; results.append(empty); return; }
+      records.forEach(record => {
+        const row = document.createElement('li'); row.className = 'memory-row';
+        const title = document.createElement('strong'); title.textContent = `${record.operation === 'store' ? '存入' : record.operation === 'take' ? '取出' : record.operation || '操作'} · ${record.item || '未命名物品'} × ${record.quantity ?? 1}`;
+        const detail = document.createElement('small'); detail.textContent = `${record.time ? new Date(record.time).toLocaleString('zh-CN') : '时间未知'} · ${record.slot} 号格 · 结果：${record.result || '未知'} · 来源：${record.source || '未标明'}${record.task_id ? ` · 任务 ${record.task_id}` : ''}${record.id ? ` · 记录 ${record.id}` : ''}`;
+        row.append(title, detail); results.append(row);
+      });
+    } catch (error) { const row = document.createElement('li'); row.className = 'memory-empty'; row.textContent = `查询失败：${error.message}`; results.append(row); }
   }
   let recording = false;
   async function toggleRecording() {
@@ -619,6 +821,8 @@
   $('#habit-cancel-edit').addEventListener('click', cancelHabitEdit);
   $('#habit-reminder').addEventListener('click', event => { if (event.target === event.currentTarget) event.currentTarget.close(); });
   $('#face-capture-enabled').addEventListener('change', setFaceCaptureEnabled);
+  $('#task-form').addEventListener('submit', createTask);
+  $('#memory-form').addEventListener('submit', queryMemory);
   refreshFaceRecords();
   setInterval(refreshFaceRecords, 10000);
   renderHabitRoutines();
@@ -641,24 +845,66 @@
     } finally { els.execute.disabled = false; els.execute.innerHTML = '<span>执行</span><span aria-hidden="true">→</span>'; }
   });
   async function confirmInventory(lockerId, action) {
-    const itemText = prompt(action === 'remove' ? `确认从 ${lockerId} 号格取出什么物品？` : `确认存入 ${lockerId} 号格的物品名称？`);
+    const locker = state.lockers[lockerId - 1];
+    const itemText = prompt(action === 'remove' ? `确认取出 ${lockerId} 号格中的哪件物品？请准确输入现有名称。` : `确认存入 ${lockerId} 号格的物品名称？`);
     if (itemText === null || !itemText.trim()) return;
     const item = itemText.trim();
+    const quantityText = prompt('本次数量（正整数）', '1');
+    if (quantityText === null) return;
+    const quantity = Number(quantityText);
+    if (!Number.isInteger(quantity) || quantity < 1) { showFeedback('error', '数量无效', '数量必须是大于 0 的整数。'); return; }
+    let expiry_date = '';
+    if (action === 'add') {
+      const enteredExpiry = prompt('本批次有效期（YYYY-MM-DD；没有或不清楚可留空）', '');
+      if (enteredExpiry === null) return;
+      if (enteredExpiry && !/^\d{4}-\d{2}-\d{2}$/u.test(enteredExpiry)) { showFeedback('error', '日期格式无效', '请按 YYYY-MM-DD 输入有效期。'); return; }
+      expiry_date = enteredExpiry;
+    }
     try {
+      let data = null; let reminderError = '';
       if (!localMode) {
-        const data = await api('/api/inventory/confirm', { operation: action === 'add' ? 'store' : 'take', slot: lockerId, item, quantity: 1 });
+        data = await api('/api/inventory/confirm', { operation: action === 'add' ? 'store' : 'take', slot: lockerId, item, quantity });
         if (data.state) state = normalizeState(data.state);
+        else if (data.inventory) state = normalizeState({ ...state, slots: data.inventory });
+        if (action === 'add' && expiry_date) {
+          const current = state.lockers[lockerId - 1] || locker;
+          try {
+            const reminderResult = await api('/api/inventory/reminders', { slot: lockerId, low_stock_threshold: current.low_stock_threshold || 0, expiry_alert_days: current.expiry_alert_days ?? 7, expiry_date });
+            if (reminderResult.state) state = normalizeState(reminderResult.state);
+          } catch (error) { reminderError = error.message; }
+        }
       } else {
-        const locker = state.lockers[lockerId - 1];
-        if (action === 'add') locker.items.push(item);
-        else { const idx = locker.items.findIndex(x => x.includes(item)); if (idx >= 0) locker.items.splice(idx, 1); else if (locker.items.length) locker.items.shift(); }
+        const matchIndex = locker.items.findIndex(value => String(value).split(/\s*[×x]\s*/u)[0].trim() === item);
+        if (action === 'remove' && matchIndex < 0) throw new Error(`“${item}”不在 ${lockerId} 号格；库存未更改。请核对物品名称。`);
+        if (action === 'add') {
+          const existing = locker.items.findIndex(value => String(value).split(/\s*[×x]\s*/u)[0].trim() === item);
+          if (existing >= 0) locker.items[existing] = `${item} × ${quantity + Number((String(locker.items[existing]).match(/[×x]\s*(\d+)/u) || [])[1] || 1)}`;
+          else locker.items.push(quantity > 1 ? `${item} × ${quantity}` : item);
+          if (expiry_date) locker.expiry_date = expiry_date;
+        } else {
+          const current = Number((String(locker.items[matchIndex]).match(/[×x]\s*(\d+)/u) || [])[1] || 1);
+          if (quantity > current) throw new Error(`“${item}”当前数量为 ${current}，不能取出 ${quantity} 件。`);
+          if (quantity === current) locker.items.splice(matchIndex, 1);
+          else locker.items[matchIndex] = `${item} × ${current - quantity}`;
+        }
+        locker.quantity = locker.items.reduce((sum, value) => sum + Number((String(value).match(/[×x]\s*(\d+)/u) || [])[1] || 1), 0);
+        const event = { id: `local-${Date.now()}`, operation: action === 'add' ? 'store' : 'take', slot: lockerId, item, quantity, time: new Date().toISOString(), result: 'success', source: '用户确认（本地模拟）' };
+        localMemoryRecords.unshift(event); try { localStorage.setItem(LOCAL_MEMORY_KEY, JSON.stringify(localMemoryRecords)); } catch (_) {}
       }
-      render(); showFeedback('inventory', action === 'add' ? '已确认存入' : '已确认取出', `${item} · ${lockerId} 号格库存已更新。`); addLog(`${action === 'add' ? '确认存入' : '确认取出'}：${item}（${lockerId} 号格）`, 'inventory');
+      render(); showFeedback('inventory', action === 'add' ? '已确认存入' : '已确认取出', `${item} × ${quantity} · ${lockerId} 号格库存已更新。${reminderError ? `有效期提醒未保存：${reminderError}` : ''}`); addLog(`${action === 'add' ? '确认存入' : '确认取出'}：${item} × ${quantity}（${lockerId} 号格）`, 'inventory');
+      if (action === 'remove' && data?.face_record) refreshFaceRecords();
+      await refreshState();
     } catch (err) { showFeedback('error', '库存确认失败', err.message); }
   }
   function localCommand(command) {
     const text = command.toLowerCase(); const nRaw = (command.match(/(?:格|门|号)\s*([1-4一二三四])/u) || [])[1]; const id = nRaw ? ({一:1,二:2,三:3,四:4}[nRaw] || Number(nRaw)) : null;
-    if (/打开|开门|开启|解锁/u.test(text) && id) { state.lockers[id - 1].doorOpen = true; state.actionCount++; return { intent: 'open', lockerId: id, message: `已打开 ${id} 号格。` }; }
+    const asksQuestion = /吗|是否|开着|关着|开没开|状态|看看|查一下|可以吗|能不能/u.test(text) || /[？?]$/u.test(text);
+    if (asksQuestion && /打开|开门|开启|关闭|关门|关上|关好/u.test(text)) return { intent: 'clarify', message: '这是在询问还是要求执行开关门？请说明清楚；本次没有触发门动作。' };
+    if (/打开|开门|开启|解锁/u.test(text) && id) {
+      const activeTask = (state.tasks || []).slice().reverse().find(task => Number(task.slot) === id && task.status !== 'finished');
+      if (activeTask && !taskReady(activeTask)) return { intent: 'blocked', lockerId: id, message: `“${activeTask.name || '专注任务'}”尚未等待结束并标记完成；本地模拟没有执行开门。` };
+      state.lockers[id - 1].doorOpen = true; state.actionCount++; return { intent: 'open', lockerId: id, message: `本地模拟：已打开 ${id} 号格。` };
+    }
     if (/(?:在哪|哪里|放在|有什么|库存|物品)/u.test(text)) {
       const item = state.lockers.flatMap(l => l.items.map(x => ({ x, id: l.id }))).find(v => command.includes(v.x));
       return { intent: 'query', message: item ? `${item.x} 在 ${item.id} 号格。` : id ? `${id} 号格内有：${state.lockers[id - 1].items.join('、') || '暂无物品'}。` : `当前有物品的格子：${state.lockers.filter(l => l.items.length).map(l => `${l.id} 号格（${l.items.join('、')}）`).join('；') || '暂无物品'}。` };
@@ -680,7 +926,6 @@
   }));
   loadNutritionCatalog();
   if (location.protocol === 'file:') setConnection(true); else { setConnection(true); }
-  if (!localMode) fetch('/api/state').then(r => r.json()).then(data => { state = normalizeState(data); state.hardware = data; render(); }).catch(() => {});
   render();
+  if (!localMode) { refreshState(); setInterval(refreshState, 5000); } else { setInterval(render, 1000); }
 })();
-

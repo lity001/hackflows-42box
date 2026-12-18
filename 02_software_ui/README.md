@@ -10,6 +10,10 @@
 - 明确要求打开时才发送开门控制
 - 只有确认完成存入或取出后才更新库存
 - 通过适配层接入真实硬件；没有硬件时使用模拟柜门
+- 阶段一目标：任务计时与完成确认、存取记忆、库存/有效期提醒、门状态提醒
+- 阶段二目标：PIN/临时取物码和经实体验证的摄像头/取物传感器接入
+
+> **实现状态说明：**阶段一功能现已接入本机模拟模式和现有页面。模拟状态只验证应用流程，不证明实体柜的锁、电控、计时器或传感器能力。真实 PIN/临时码与柜体摄像头仍属于阶段二。
 
 ## 运行方式
 
@@ -27,10 +31,22 @@ python backend.py
 ## 测试句子
 
 - `3号门开着吗？`：只查询，动作次数不变
-- `把3号门打开`：打开 3 号门，动作次数加 1
+- `把3号门打开`：只有 3 号格没有进行中的任务，或该格任务已到时并标记完成，才尝试开门；任务锁定未完成时会拦截
 - `我的钥匙在哪？`：查询库存，不开门
-- `我拿走了钥匙`：先在界面点击确认取出，库存才减少
+- `我拿走了钥匙`：先在界面点击“确认取出”，库存才减少；开门本身不代表取走
 - `帮我把水放进2号格`：先执行存入意图，再确认存入，库存才增加
+
+## 阶段一：任务锁柜、记忆与提醒（本机模拟）
+
+在“专注任务锁柜（模拟）”填写任务名称、已有物品所在格和等待分钟数，再点“开始任务锁定”。计时结束后点“标记任务完成”，再点“任务完成，申请开门”。未完成任务的普通“开门”操作也会被后端拦截。完成任务只授予申请资格，不自动开门，也不扣库存。只有用户随后点柜格卡片的“确认取出”，并确认正确物品和数量，才记录取出、更新库存；任务锁定期间，确认取出接口也会拦截未就绪或门未开的操作。
+
+页面提供可检索的存取记忆（物品、格号、时间、操作、结果和来源），柜格卡片中的“设置提醒”可配置低库存值、有效期和提前提醒天数。每格当前只管理一种物品和一个有效期日期；不同到期日的同名库存批次需要后续扩展。库存归零后仍保留上次登记的物品名，以便继续提示补充。门状态区显示门长开、状态未知或与最近控制目标不一致的提醒。记忆查询只读，提醒不操作柜门；实体串口状态仅在收到当前适配器认可的有效 STATUS 后显示，协议仍待真实设备联调确认。
+
+**模拟体验：**运行 Python 后端并打开页面，在目标格点“确认存入”登记“手机”或“零食”。为快速验收可把等待时间设为 1 分钟；试着直接开门应被拦截。计时结束后点“标记任务完成”及“任务完成，申请开门”，核对门开了但库存仍在。随后点“确认取出”，再在“存取记忆”点“查询存取记录”。等待时间允许设为 0，便于反复体验成功路径；这仅是软件模拟，不能防止实体柜被外力打开。
+
+## 阶段二：PIN、临时码与真实传感器
+
+家庭成员 PIN 和临时取物码属于阶段二。阶段一文档不代表已有真实身份鉴权；权限规则未确定前，不应把软件侧演示码描述为硬件验证。真实摄像头和能够判断物品确实移出的传感器也属于后续接入。当前硬件适配代码没有物品取出检测能力；若没有经验证的重量、光电或其他取物传感器/协议，必须使用用户点击“确认取出”作为记录触发，不能声称自动检测取物。
 
 ## 硬件适配
 
@@ -51,7 +67,21 @@ python backend.py
 
 软件可通过 `POST /api/pineacam/config` 在运行时配置兼容 Chat Completions 的模型服务：`{"enabled":true,"base_url":"https://服务商/v1","model":"模型名","api_key":"密钥"}`。模型只负责将自然语言解析为实验台约定的 `action=query|open|close|clarify` 和 `box=1..4|null`；响应会严格校验，格式异常或调用失败时不发送柜门指令。`GET /api/pineacam/config` 只报告密钥是否已设置，绝不回显密钥。也可用 `PINEACAM_API_ENABLED=1`、`PINEACAM_BASE_URL`、`PINEACAM_MODEL`、`PINEACAM_API_KEY` 环境变量启动时配置。
 
-兼容数据接口：`GET /api/inventory` 返回按格号索引的 `box_id/occupied/item/category/desc/updated_at` 库存记录；`GET /api/pineacam/status` 返回门状态码 `0=关、1=开、255=未知`，同时提供 `open` 布尔字段（未知时为 `null`）。本机兼容库存文件为 `data/locker_memory.json`。这些字段按项目中提供的松果个人实验资料实现，尚未获得松果正式服务的线上 API 文档或设备固件协议确认。
+兼容数据接口：`GET /api/inventory` 返回按格号索引的 `box_id/occupied/item/category/desc/updated_at` 库存记录；`GET /api/pineacam/status` 返回门状态码 `0=关、1=开、255=未知`，同时提供 `open` 布尔字段（未知时为 `null`）。本机兼容库存文件为 `data/locker_memory.json`。这些路由和字段是本项目定义的兼容格式，不是松果 CAM 官方设备 API，也尚未与 CPM Harness 的工具调用完成联调。
+
+
+参考[松果 CAM 开发文档](https://github.com/TheNight-Watch/pineacam-docs)和 [MAP 官方平台](https://platform.modelbest.cn/console/docs/)，板端 CPM Harness 可配置自定义 HTTP 或 Streamable HTTP MCP 工具；MAP 模型 API 兼容 OpenAI Chat Completions，使用个人 API Key 的 Bearer 鉴权。官方指南给出的 API 主机为 `https://api.modelbest.cn`，Chat Completions 路径为 `/v1/chat/completions`；本项目配置 `base_url` 时填写 `https://api.modelbest.cn/v1`，并在 MAP 的 `GET /v1/models` 返回列表中确认模型 ID。
+PowerShell 启动时配置文本语义模型的示例（将模型名称替换为你的 MAP 账号在 `/v1/models` 中实际返回的 ID）：
+
+```powershell
+$env:PINEACAM_API_ENABLED="1"
+$env:PINEACAM_BASE_URL="https://api.modelbest.cn/v1"
+$env:PINEACAM_MODEL="MiniCPM5-1B"
+$env:MAP_API_KEY="你的 MAP API Key"
+python backend.py
+```启动时配置语义模型可使用 `PINEACAM_API_ENABLED=1`、`PINEACAM_BASE_URL`、`PINEACAM_MODEL` 和 `MAP_API_KEY`；未设置专用 `PINEACAM_API_KEY` 时会读取 `MAP_API_KEY`。视觉模型同样支持 `MAP_BASE_URL` 和 `MAP_API_KEY`；为兼容旧配置，视觉模块仍接受 `OPENBMB_BASE_URL`、`OPENBMB_API_KEY`。密钥只放在本机环境变量或配置界面，不要提交到仓库。
+
+当前 Web 后端默认只绑定 `127.0.0.1`，因此松果板端不能通过局域网调用本机服务；项目还没有实现带鉴权的 CPM Harness 专用 HTTP/MCP 工具入口。上述 MAP 模型服务适配只表示应用可以按配置调用模型，不表示 Pineacam 板端、松果柜体 API 或实体 ESP32 已接入。后续板端集成应先增加经鉴权的工具服务，并按官方 Harness 工具参数格式验证网络连通、查询与控制行为。
 
 实体硬件仍须按前述固件实测确认。个人实验台的 7 字节 UART 只作为待验证的适配方案；仓库另有 8 字节桥接协议，两者不可混用。
 
@@ -60,7 +90,7 @@ python backend.py
 网页通过后端提供两个媒体入口：
 
 - 点击“开始录音”后，Python 服务访问本机麦克风；再次点击“结束并听写”后，使用本地 faster-whisper 转成中文文字，文字会回填到命令输入框，核对后再执行。
-- 点击“摄像头识别物品”后，服务抓拍摄像头画面并返回识别结果。默认 `VISION_MODE=mock`，用于没有摄像头或 API 时演示；设置 `VISION_MODE=api` 并配置 MiniCPM-V 兼容接口后，才调用真实视觉模型。
+- 点击“摄像头识别物品”后，服务抓拍摄像头画面并返回识别结果。默认 `VISION_MODE=mock`，用于没有摄像头或 API 时演示；设置 `VISION_MODE=api` 并配置 MAP Chat Completions 接口后，才调用真实视觉模型。
 
 基础文字模式安装 `requirements.txt` 即可。启用音频和视觉扩展时，再安装：
 
@@ -74,9 +104,9 @@ pip install -r requirements-media.txt
 
 ```powershell
 $env:VISION_MODE="api"
-$env:OPENBMB_API_KEY="你的密钥"
-$env:OPENBMB_BASE_URL="https://api.openbmb.cn/v1"
-$env:VISION_MODEL="MiniCPM-V"
+$env:MAP_API_KEY="你的 MAP API Key"
+$env:MAP_BASE_URL="https://api.modelbest.cn/v1"
+$env:VISION_MODEL="MiniCPM-V-4.7-1B"
 python backend.py
 ```
 
@@ -105,8 +135,8 @@ D:\HackFlows\05-Python环境\Scripts\python.exe backend.py
 - 浏览器供应商可能处理语音识别音频。只有点击清单中的“打开 N 号格”才会发送开门命令；场景提醒不会自动开门，也不会凭空把“公司卡”等物品标成已存入。
 
 
-## 本地取物抓拍与 30 天清理
+## 本地取物照片与 30 天清理
 
-- 启用后，当软件确认打开一个库存非空的柜格时，会使用后端所在电脑的摄像头抓拍一帧，在内存中做人脸检测，只把检测到的人脸裁剪照片保存到 `02_software_ui/data/face_records/`；使用 `models/face_detection_yunet_2026may.onnx` 和 OpenCV YuNet，不调用云端人脸识别，也不生成身份模板。模型许可证随文件保存在 `models/LICENSE-YUNET.txt`。
-- 图片及事件记录按 30 天到期清理；记录区也提供立即删除按钮。没有检测到人脸时只留一条状态记录，不保存照片。摄像头不可用、未安装 `opencv-python` 或未检测到脸时，界面会显示失败/未检测状态，不会伪报成功。
-- 设置默认开启，可在“取物抓拍记录”区域关闭，也可用 `FACE_CAPTURE_ENABLED=0` 禁用；摄像头编号可用 `CAMERA_INDEX` 设置。请先告知会被摄像头拍摄的人员，并确保设备只在合适的私密场所使用。模拟模式会在软件发出开门动作时触发；串口模式还会按 `DOOR_POLL_INTERVAL_SECONDS`（默认 1 秒）轮询有库存格的门磁，发现关到开的变化时抓拍，因此可覆盖手动拉门。此自动监测要求实体固件真实支持当前实验协议的查询/STATUS 回包；该硬件能力尚待实测。抓拍是门被打开的存取事件记录，不能单独证明物品已被取走或确认拍摄者身份。
+程序只在用户通过“确认取出”确认取物后尝试拍摄一张原始照片，并用同一操作记录 ID 关联；查询门状态、开门、关门、任务完成和申请开门都不触发拍照。照片默认保存在运行后端电脑的 `02_software_ui/data/face_records/`，不上传云端；不做人脸检测、身份识别或身份模板，只保存照片和操作关联记录。
+
+照片及关联记录在拍摄成功后按拍摄时间保留 30 天，程序启动和运行期间都会清理已到期数据；页面“取物照片记录”区域提供暂停拍摄和逐条“立即删除”按钮。暂停只影响后续拍照，不影响库存确认和取物记忆。摄像头不可用时仍会记录取物，但照片状态显示失败。照片记录本身不能证明物品已实际取走；当前模拟流程由用户点击“确认取出”触发。
