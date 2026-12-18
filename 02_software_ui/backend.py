@@ -200,6 +200,9 @@ class LockerApp:
         with self.lock:
             return {
                 "hardware_mode": "serial" if isinstance(self.hardware, SerialHardwareAdapter) else "sim",
+                "protocol": "pinea-7byte-v1",
+                "serial_port": getattr(self.hardware, "port", None),
+                "serial_baud": getattr(self.hardware, "baud", None),
                 "doors": {str(k): {"open": v} for k, v in self.doors.items()},
                 "slots": {str(k): v.copy() for k, v in self.slots.items()},
                 "action_count": self.action_count,
