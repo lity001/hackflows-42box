@@ -51,7 +51,8 @@
     <section class="extensions-grid" aria-label="扩展功能">
       <section class="panel nutrition-panel" aria-labelledby="nutrition-title">
         <div class="section-heading compact"><div><p class="eyebrow">FOOD EXTENSION</p><h2 id="nutrition-title">食品热量估算</h2></div><span class="extension-badge">可扩展食品库</span></div>
-        <p class="extension-copy">填写食品包装或可靠来源的每 100 克热量，再输入食用重量进行估算。</p>
+        <p class="extension-copy">扫描商品条码读取包装数据；也可拍摄散装食品，由视觉模型粗估种类、份量和热量区间。</p>
+        <div class="barcode-tools"><div class="barcode-entry"><input id="food-barcode" inputmode="numeric" autocomplete="off" placeholder="输入食品条码（EAN / UPC）" aria-label="食品条码"><button type="button" id="lookup-food-barcode">查商品</button><button type="button" id="scan-food-barcode">相机扫码</button></div><div id="barcode-scanner" class="barcode-scanner hidden"><video id="barcode-video" playsinline muted></video><button type="button" id="stop-barcode-scanner">停止扫码</button></div><p id="barcode-status" class="inline-status" aria-live="polite">支持相机扫码；也可手动输入包装条码。</p></div>
         <form id="nutrition-form" class="nutrition-form">
           <label>食品名称<input id="nutrition-food" name="food" maxlength="80" placeholder="例如：苹果" required></label>
           <div class="nutrition-fields"><label>热量（千卡 / 100 克）<input id="nutrition-kcal" name="kcal_per_100g" type="number" min="0" max="1500" step="0.1" placeholder="可留空使用已保存参数"></label><label>食用重量（克）<input id="nutrition-grams" name="grams" type="number" min="0.1" max="50000" step="0.1" placeholder="例如：150" required></label></div>
@@ -59,6 +60,8 @@
           <button class="primary-action" type="submit">估算本次热量并保存参数</button>
         </form>
         <div id="nutrition-result" class="nutrition-result" role="status" aria-live="polite">填写食品和重量后即可估算。</div>
+        <div id="nutrition-ai-result" class="nutrition-ai-result hidden" role="status" aria-live="polite"></div>
+        <div class="food-3d-preview" id="food-3d-preview" aria-label="食品份量 3D 示意"><div class="food-orb"><span id="food-3d-icon">🍎</span></div><div><strong>份量 3D 示意</strong><small id="food-3d-caption">扫描包装或识别食品后显示估算比例</small></div></div>
         <div class="nutrition-catalog"><strong>已保存的食品参数</strong><ul id="nutrition-list"><li>暂无食品参数</li></ul></div>
         <small class="extension-note">估算仅供记录参考，不构成营养或医疗建议；优先使用包装标示。</small>
       </section>
@@ -66,8 +69,8 @@
         <div class="section-heading compact"><div><p class="eyebrow">3D MODELING EXTENSION</p><h2 id="modeling-title">储物柜 3D 建模预留区</h2></div><span class="extension-badge muted">模型接入位</span></div>
         <p class="extension-copy">此区域预留给未来的柜体与柜门 3D 模型、格口高亮和开关门动画。</p>
         <div class="modeling-stage" id="cabinet-3d-stage" data-renderer="threejs-webgl-slot" aria-label="3D 储物柜模型预留展示区域">
-          <div class="wire-cabinet" aria-hidden="true"><div class="wire-row"><i></i><i></i></div><div class="wire-row"><i></i><i></i></div><div class="wire-row"><i></i><i></i></div><div class="wire-row"><i></i><i></i></div></div>
-          <div class="modeling-message"><strong>3D 模型尚未接入</strong><span>预留 Three.js / WebGL 渲染容器</span><code id="cabinet-3d-canvas-hook">#cabinet-3d-stage</code></div>
+          <div class="wire-cabinet" aria-label="储物柜 3D 状态示意"><button class="wire-door" type="button" data-slot="1"><span>1 号格</span><i></i><small></small></button><button class="wire-door" type="button" data-slot="2"><span>2 号格</span><i></i><small></small></button><button class="wire-door" type="button" data-slot="3"><span>3 号格</span><i></i><small></small></button><button class="wire-door" type="button" data-slot="4"><span>4 号格</span><i></i><small></small></button></div>
+          <div class="modeling-message"><strong>储物柜 3D 状态示意</strong><span>点击格门可开关；当前为 CSS 透视示意</span><span id="cabinet-3d-status">格门状态与上方柜格同步</span><code id="cabinet-3d-canvas-hook">#cabinet-3d-stage</code></div>
         </div>
         <div class="modeling-tags"><span>柜体尺寸</span><span>柜门铰链</span><span>舵机动作</span><span>格口状态联动</span></div>
       </section>

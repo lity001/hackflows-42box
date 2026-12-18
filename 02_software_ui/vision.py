@@ -37,7 +37,18 @@ class VisionClient:
 
     def identify(self, image: bytes | None = None) -> dict[str, Any]:
         if self.mode != "api":
-            return {"item": "黑色快充充电宝", "category": "数码配件", "desc": "模拟识别：长方形黑色外壳带电量数显", "mode": "mock"}
+            return {
+                "item": "苹果",
+                "category": "水果",
+                "desc": "模拟识别：中等大小的红色苹果",
+                "mode": "mock",
+                "is_food": True,
+                "portion_grams_min": 130,
+                "portion_grams_max": 190,
+                "kcal_per_100g_min": 45,
+                "kcal_per_100g_max": 60,
+                "confidence": 0.72,
+            }
         if not self.api_key:
             raise RuntimeError("VISION_MODE=api 时必须设置 OPENBMB_API_KEY")
         if not image:
@@ -65,7 +76,21 @@ class VisionClient:
             if raw.startswith("json"):
                 raw = raw[4:].lstrip()
         result = json.loads(raw)
-        return {"item": str(result.get("item", "随身物品")), "category": str(result.get("category", "通用")), "desc": str(result.get("desc", "")), "mode": "api"}
+        normalized = {
+            "item": str(result.get("item", "随身物品")),
+            "category": str(result.get("category", "通用")),
+            "desc": str(result.get("desc", "")),
+            "mode": "api",
+            "is_food": bool(result.get("is_food", False)),
+        }
+        if normalized["is_food"]:
+            for key in ("portion_grams_min", "portion_grams_max", "kcal_per_100g_min", "kcal_per_100g_max", "confidence"):
+                try:
+                    value = float(result.get(key))
+                    normalized[key] = value if value >= 0 else None
+                except (TypeError, ValueError):
+                    normalized[key] = None
+        return normalized
 
 
 vision = VisionClient()

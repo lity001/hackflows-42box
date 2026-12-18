@@ -16,15 +16,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 from audio import Microphone, transcribe_wav_bytes
 from vision import vision
-from protocol import ACK, CONTROL, KEEP, QUERY, STATUS, build_frame, crc8, validate_reply
+from protocol import ACK, CONTROL, KEEP, QUERY, STATUS, build_frame, validate_reply
+from pineacam_api import PineaChatCompletions, PineaModelConfig
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
 DATA_DIR = ROOT / "data"
 STATE_FILE = DATA_DIR / "locker_state.json"
+PINEACAM_MEMORY_FILE = Path(os.getenv("PINEACAM_MEMORY_FILE", str(DATA_DIR / "locker_memory.json"))).expanduser()
 HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "8000"))
 
@@ -153,12 +156,20 @@ class LockerApp:
         self.lock = threading.RLock()
         self.doors: dict[int, bool | None] = {slot: False for slot in range(1, 5)}
         self.slots: dict[int, dict[str, Any]] = {
-            1: {"item": "", "quantity": 0},
-            2: {"item": "", "quantity": 0},
-            3: {"item": "钥匙", "quantity": 1},
-            4: {"item": "", "quantity": 0},
+            1: {"item": "", "quantity": 0, "category": "", "desc": "", "updated_at": ""},
+            2: {"item": "", "quantity": 0, "category": "", "desc": "", "updated_at": ""},
+            3: {"item": "钥匙", "quantity": 1, "category": "日用", "desc": "", "updated_at": ""},
+            4: {"item": "", "quantity": 0, "category": "", "desc": "", "updated_at": ""},
         }
         self.action_count = 0
+        self.semantic_model: PineaChatCompletions | None = None
+        if os.getenv("PINEACAM_API_ENABLED", "0").lower() in {"1", "true", "yes"}:
+            try:
+                self.semantic_model = PineaChatCompletions(PineaModelConfig(
+                    os.getenv("PINEACAM_BASE_URL", ""), os.getenv("PINEACAM_MODEL", ""), os.getenv("PINEACAM_API_KEY", "")
+                ))
+            except ValueError:
+                self.log("config", "松果模型 API 环境配置不完整，继续使用本地规则")
         self.nutrition: dict[str, dict[str, Any]] = {}
         self.logs: list[dict[str, Any]] = []
         self._load_persisted_state()
@@ -172,19 +183,28 @@ class LockerApp:
             self.hardware = SimulatedHardwareAdapter(self.doors)
 
     def _load_persisted_state(self) -> None:
-        if not STATE_FILE.exists():
-            return
         try:
-            saved = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            if STATE_FILE.exists():
+                saved = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            elif PINEACAM_MEMORY_FILE.exists():
+                saved = json.loads(PINEACAM_MEMORY_FILE.read_text(encoding="utf-8"))
+            else:
+                return
+            saved_slots = saved.get("slots") or saved.get("boxes") or saved.get("inventory") or saved
             for slot in range(1, 5):
                 saved_door = saved.get("doors", {}).get(str(slot))
                 if isinstance(saved_door, dict):
                     self.doors[slot] = saved_door.get("open") if saved_door.get("open") in (True, False, None) else None
-                saved_slot = saved.get("slots", {}).get(str(slot))
+                saved_slot = saved_slots.get(str(slot), saved_slots.get(slot)) if isinstance(saved_slots, dict) else None
                 if isinstance(saved_slot, dict):
+                    item = str(saved_slot.get("item", ""))
+                    occupied = bool(saved_slot.get("occupied", bool(item)))
                     self.slots[slot] = {
-                        "item": str(saved_slot.get("item", "")),
-                        "quantity": max(0, int(saved_slot.get("quantity", 0))),
+                        "item": item if occupied else "",
+                        "quantity": max(0, int(saved_slot.get("quantity", 1 if occupied else 0))) if occupied else 0,
+                        "category": str(saved_slot.get("category", "")),
+                        "desc": str(saved_slot.get("desc", "")),
+                        "updated_at": str(saved_slot.get("updated_at", "")),
                     }
             self.action_count = max(0, int(saved.get("action_count", 0)))
             nutrition = saved.get("nutrition", {})
@@ -209,12 +229,27 @@ class LockerApp:
             "action_count": self.action_count,
             "nutrition": self.nutrition,
         }, ensure_ascii=False, indent=2), encoding="utf-8")
+        memory = {
+            str(slot): {
+                "box_id": slot,
+                "occupied": bool(data.get("item")) and int(data.get("quantity", 0)) > 0,
+                "item": str(data.get("item", "")),
+                "category": str(data.get("category", "")),
+                "desc": str(data.get("desc", "")),
+                "updated_at": str(data.get("updated_at", "")),
+                "quantity": int(data.get("quantity", 0)),
+            }
+            for slot, data in self.slots.items()
+        }
+        PINEACAM_MEMORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PINEACAM_MEMORY_FILE.write_text(json.dumps(memory, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def state(self) -> dict[str, Any]:
         with self.lock:
             return {
                 "hardware_mode": "serial" if isinstance(self.hardware, SerialHardwareAdapter) else "sim",
                 "protocol": "pinea-7byte-v1",
+                "semantic_mode": "model-api" if self.semantic_model else "offline-rules",
                 "serial_port": getattr(self.hardware, "port", None),
                 "serial_baud": getattr(self.hardware, "baud", None),
                 "doors": {str(k): {"open": v} for k, v in self.doors.items()},
@@ -223,6 +258,58 @@ class LockerApp:
                 "nutrition": {name: value.copy() for name, value in self.nutrition.items()},
                 "logs": self.logs[-30:],
             }
+
+    def pineacam_status(self) -> dict[str, Any]:
+        """Expose PineCam's documented numeric door state (0/1/255)."""
+        with self.lock:
+            status_code = {slot: 255 if opened is None else int(opened) for slot, opened in self.doors.items()}
+            return {
+                "protocol": "pinea-7byte-v1",
+                "doors": {str(slot): {"box_id": slot, "status": code, "open": None if code == 255 else bool(code)}
+                          for slot, code in status_code.items()},
+                "inventory": self.pineacam_inventory(),
+            }
+
+    def pineacam_inventory(self) -> dict[str, dict[str, Any]]:
+        with self.lock:
+            return {
+                str(slot): {
+                    "box_id": slot,
+                    "occupied": bool(data.get("item")) and int(data.get("quantity", 0)) > 0,
+                    "item": str(data.get("item", "")),
+                    "category": str(data.get("category", "")),
+                    "desc": str(data.get("desc", "")),
+                    "updated_at": str(data.get("updated_at", "")),
+                    "quantity": int(data.get("quantity", 0)),
+                }
+                for slot, data in self.slots.items()
+            }
+
+    def configure_pineacam_api(self, payload: dict[str, Any]) -> dict[str, Any]:
+        enabled = bool(payload.get("enabled"))
+        if not enabled:
+            self.semantic_model = None
+            return self.pineacam_api_status()
+        base_url = str(payload.get("base_url", "")).strip()
+        model_name = str(payload.get("model", "")).strip()
+        api_key = str(payload.get("api_key", ""))
+        if not api_key and self.semantic_model:
+            api_key = self.semantic_model.config.api_key
+        client = PineaChatCompletions(PineaModelConfig(base_url, model_name, api_key))
+        self.semantic_model = client
+        return self.pineacam_api_status()
+
+    def pineacam_api_status(self) -> dict[str, Any]:
+        config = self.semantic_model.config if self.semantic_model else None
+        return {
+            "enabled": self.semantic_model is not None,
+            "base_url": config.base_url if config else "",
+            "model": config.model if config else "",
+            "api_key_configured": bool(config and config.api_key),
+            "api_key": "",
+            "semantic_mode": "model-api" if config else "offline-rules",
+            "contract": "Chat Completions -> {action: query|open|close|clarify, box: 1..4|null}",
+        }
 
     def log(self, event: str, message: str, **extra: Any) -> None:
         self.logs.append({"time": time.strftime("%H:%M:%S"), "event": event, "message": message, **extra})
@@ -261,6 +348,15 @@ class LockerApp:
         close_words = ("关上", "关好", "关闭", "关门")
         store_words = ("存入", "收在", "放进", "放到", "放入")
         take_words = ("取出", "拿出", "拿走", "给我", "取一下")
+        door_request = any(word in text for word in ("门", "柜门", "开着", "关着", "开门", "关门", "打开", "关闭", "柜门状态"))
+        if self.semantic_model and door_request:
+            action, model_slot = self.semantic_model.interpret(text)
+            if action == "clarify" or model_slot is None:
+                return {"intent": "clarify", "reply": "松果语义模型建议先确认动作或格号；本次没有控制柜门。", "semantic_source": "pinea-model-api"}
+            mapped = {"query": "query_door", "open": "open_door", "close": "close_door"}[action]
+            return {"intent": mapped, "slot": model_slot,
+                    "reply": f"松果模型识别为{model_slot}号门的{action}操作。",
+                    "requires_confirmation": False, "semantic_source": "pinea-model-api"}
         if not slot and any(word in text for word in ("门", "柜门")):
             return {"intent": "clarify", "reply": "请告诉我要操作几号门，例如“3号门开着吗”。"}
         is_query = any(word in text for word in query_words) or text.endswith(("？", "?"))
@@ -390,6 +486,68 @@ class LockerApp:
                 "notice": "估算值取决于所填参数及实际份量，请以食品包装标示为准。",
             }
 
+    def lookup_food_barcode(self, payload: dict[str, Any]) -> dict[str, Any]:
+        code = re.sub(r"\s+", "", str(payload.get("code", "")))
+        if not re.fullmatch(r"\d{8,14}", code):
+            raise ValueError("请输入有效的 8 到 14 位食品条码")
+        url = f"https://world.openfoodfacts.org/api/v3/product/{code}.json?fields=code,product_name,brands,categories,quantity,product_quantity,product_quantity_unit,nutriments"
+        request = Request(url, headers={"User-Agent": "HackFlowsSmartLocker/0.1 (local prototype)"})
+        try:
+            with urlopen(request, timeout=8) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except Exception as exc:
+            raise RuntimeError("食品数据库暂时无法访问，请检查网络或手动输入包装热量") from exc
+        if result.get("status") != 1 or not isinstance(result.get("product"), dict):
+            raise ValueError("数据库暂未收录此条码，请根据包装标签手动录入")
+        product = result["product"]
+        name = str(product.get("product_name", "")).strip()
+        if not name:
+            name = f"食品 {code}"
+        nutriments = product.get("nutriments") or {}
+        kcal = nutriments.get("energy-kcal_100g") or nutriments.get("energy-kcal_value")
+        if kcal is None and nutriments.get("energy_100g") is not None:
+            try:
+                kcal = float(nutriments["energy_100g"]) / 4.184
+            except (TypeError, ValueError):
+                kcal = None
+        try:
+            kcal_value = float(kcal) if kcal is not None else None
+        except (TypeError, ValueError):
+            kcal_value = None
+        if kcal_value is not None and (not math.isfinite(kcal_value) or not 0 <= kcal_value <= 1500):
+            kcal_value = None
+        quantity = str(product.get("quantity", "")).strip()
+        if not quantity and product.get("product_quantity") is not None:
+            quantity = f"{product['product_quantity']} {product.get('product_quantity_unit', '')}".strip()
+        suggested_grams = None
+        weight_match = re.search(r"(\d+(?:[.,]\d+)?)\s*(kg|克|g)(?![a-z])", quantity, re.IGNORECASE)
+        if weight_match:
+            amount = float(weight_match.group(1).replace(",", "."))
+            suggested_grams = amount * 1000 if weight_match.group(2).lower() == "kg" else amount
+        categories = product.get("categories", "")
+        if isinstance(categories, list):
+            categories = ", ".join(str(value) for value in categories[:4])
+        record_source = f"Open Food Facts 条码 {code}"
+        with self.lock:
+            if kcal_value is not None:
+                self.nutrition[name] = {
+                    "kcal_per_100g": round(kcal_value, 1),
+                    "source": record_source,
+                    "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                self._persist_state()
+        return {
+            "code": code,
+            "food": name,
+            "brand": str(product.get("brands", ""))[:200],
+            "category": str(categories)[:300],
+            "package_quantity": quantity,
+            "suggested_grams": suggested_grams,
+            "kcal_per_100g": round(kcal_value, 1) if kcal_value is not None else None,
+            "source": record_source,
+            "notice": "条码资料来自社区食品数据库；请对照包装标签核实。",
+        }
+
     def confirm_inventory(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
             operation = payload.get("operation")
@@ -404,6 +562,9 @@ class LockerApp:
                     raise ValueError(f"{slot}号格已有{current['item']}，不能直接混放")
                 current["item"] = item
                 current["quantity"] += quantity
+                current["category"] = str(payload.get("category", current.get("category", "")))[:80]
+                current["desc"] = str(payload.get("desc", current.get("desc", "")))[:300]
+                current["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
                 message = f"已确认把{quantity}件{item}存入{slot}号格。"
             else:
                 if current["item"] != item or current["quantity"] < quantity:
@@ -411,6 +572,9 @@ class LockerApp:
                 current["quantity"] -= quantity
                 if current["quantity"] == 0:
                     current["item"] = ""
+                    current["category"] = ""
+                    current["desc"] = ""
+                current["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
                 message = f"已确认取出{quantity}件{item}，库存已更新。"
             self.log("inventory", message, slot=slot, item=item, operation=operation)
             self._persist_state()
@@ -443,6 +607,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._send(200, app.state())
             return
+        if path == "/api/pineacam/status":
+            self._send(200, app.pineacam_status())
+            return
+        if path == "/api/inventory":
+            self._send(200, app.pineacam_inventory())
+            return
+        if path == "/api/pineacam/config":
+            self._send(200, app.pineacam_api_status())
+            return
         if path == "/api/nutrition":
             self._send(200, {"foods": app.state()["nutrition"]})
             return
@@ -468,6 +641,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             payload = json.loads(self.rfile.read(length) or b"{}")
+            if path == "/api/pineacam/config":
+                self._send(200, app.configure_pineacam_api(payload))
+                return
             if path == "/api/command":
                 text = str(payload.get("text", "")).strip()
                 if not text:
@@ -490,10 +666,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"vision": result, "message": f"已识别：{result['item']}"})
                 return
             if path == "/api/inventory/confirm":
-                self._send(200, app.confirm_inventory(payload))
+                result = app.confirm_inventory(payload)
+                result["inventory"] = app.pineacam_inventory()
+                self._send(200, result)
                 return
             if path == "/api/nutrition/estimate":
                 self._send(200, app.estimate_calories(payload))
+                return
+            if path == "/api/nutrition/barcode":
+                self._send(200, app.lookup_food_barcode(payload))
                 return
             self._send(404, {"error": "没有找到这个地址"})
         except (ValueError, TimeoutError, RuntimeError) as exc:

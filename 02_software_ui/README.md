@@ -47,6 +47,14 @@ python backend.py
 
 串口联调时依次检查每个柜格的查询、开门、关门；记录固件版本、端口、波特率、发送帧、完整回包和 CRC 结果。查询不得驱动柜门，超时或无效回包不得更新实体状态。
 
+## 松果实验台 API 兼容
+
+软件可通过 `POST /api/pineacam/config` 在运行时配置兼容 Chat Completions 的模型服务：`{"enabled":true,"base_url":"https://服务商/v1","model":"模型名","api_key":"密钥"}`。模型只负责将自然语言解析为实验台约定的 `action=query|open|close|clarify` 和 `box=1..4|null`；响应会严格校验，格式异常或调用失败时不发送柜门指令。`GET /api/pineacam/config` 只报告密钥是否已设置，绝不回显密钥。也可用 `PINEACAM_API_ENABLED=1`、`PINEACAM_BASE_URL`、`PINEACAM_MODEL`、`PINEACAM_API_KEY` 环境变量启动时配置。
+
+兼容数据接口：`GET /api/inventory` 返回按格号索引的 `box_id/occupied/item/category/desc/updated_at` 库存记录；`GET /api/pineacam/status` 返回门状态码 `0=关、1=开、255=未知`，同时提供 `open` 布尔字段（未知时为 `null`）。本机兼容库存文件为 `data/locker_memory.json`。这些字段按项目中提供的松果个人实验资料实现，尚未获得松果正式服务的线上 API 文档或设备固件协议确认。
+
+实体硬件仍须按前述固件实测确认。个人实验台的 7 字节 UART 只作为待验证的适配方案；仓库另有 8 字节桥接协议，两者不可混用。
+
 ## 音频和视觉
 
 网页通过后端提供两个媒体入口：
@@ -85,5 +93,6 @@ D:\HackFlows\05-Python环境\Scripts\python.exe backend.py
 
 ## 食品热量与 3D 建模扩展位
 
-- “食品热量估算”可保存食品名称、每 100 克热量和参数来源，并按输入克数计算估算值。数据保存在本机软件状态文件中；数值需要由用户依据食品包装或可靠资料填写。摄像头识别出的名称会带入食品名称栏，仍需人工核对。
-- “储物柜 3D 建模预留区”提供独立的 WebGL/Three.js 容器挂载点 `#cabinet-3d-stage`，当前展示的是布局预览，尚未加载真实 3D 模型。后续可在此接入柜体模型、格口高亮和柜门动作动画。
+- 食品支持输入 EAN/UPC 条码或商品 QR 链接，后端查询 Open Food Facts 产品 API，回填商品名、类别、包装信息和已有的每 100 克热量；资料未收录时可依据包装标签录入。食品数据库返回的资料须与实物包装核对。
+- 视觉模式可让 AI 粗估散装食品类别、份量克数和每 100 克热量，再显示一个估算区间。单张照片没有比例尺时无法精准测重；此区间只作参考，演示模式使用模拟识别结果。
+- 食品结果用 CSS 透视球体显示份量示意；储物柜区域用透视柜体和可点击格门展示四格开关状态。`#cabinet-3d-stage` 是后续 Three.js/WebGL 接入位，目前还没有加载真实柜体网格模型。

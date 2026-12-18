@@ -9,6 +9,9 @@
   let state = loadState();
   let localMode = location.protocol === 'file:';
   let nutritionRecords = loadNutritionRecords();
+  let barcodeStream = null;
+  let barcodeScanning = false;
+  let barcodeFrame = 0;
 
   function loadState() {
     try { const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)); if (saved && Array.isArray(saved.lockers)) return normalizeState(saved); } catch (_) {}
@@ -57,6 +60,132 @@
       item.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') select(); });
       list.append(item);
     });
+  }
+  function renderFood3D(food, grams, note) {
+    const orb = $('.food-orb');
+    const icon = $('#food-3d-icon');
+    const caption = $('#food-3d-caption');
+    if (!orb || !icon || !caption) return;
+    const text = String(food || '').toLowerCase();
+    let emoji = '🍱';
+    if (/苹果|梨|桃|橙|柑|水果|apple|orange|pear/u.test(text)) emoji = '🍎';
+    else if (/香蕉|banana/u.test(text)) emoji = '🍌';
+    else if (/面包|馒头|米饭|主食|bread|rice/u.test(text)) emoji = '🍞';
+    else if (/饮料|牛奶|酸奶|水|drink|milk/u.test(text)) emoji = '🥛';
+    else if (/肉|鸡|鱼|蛋|meat|chicken|fish/u.test(text)) emoji = '🍗';
+    else if (/蔬菜|菜|vegetable/u.test(text)) emoji = '🥦';
+    const scale = Number.isFinite(Number(grams)) ? Math.max(52, Math.min(126, 52 + Number(grams) * 0.22)) : 68;
+    orb.style.setProperty('--food-size', `${Math.round(scale)}px`);
+    icon.textContent = emoji;
+    caption.textContent = `${food || '食品'} · ${grams ? `${Math.round(grams)} 克` : '份量待估'}${note ? ` · ${note}` : ''}`;
+  }
+  function showVisionFoodEstimate(result) {
+    const panel = $('#nutrition-ai-result');
+    if (!panel) return;
+    if (!result?.is_food) {
+      panel.classList.add('hidden');
+      return;
+    }
+    const pMin = Number(result.portion_grams_min), pMax = Number(result.portion_grams_max);
+    const kMin = Number(result.kcal_per_100g_min), kMax = Number(result.kcal_per_100g_max);
+    if ([pMin, pMax, kMin, kMax].every(Number.isFinite) && pMax >= pMin && kMax >= kMin) {
+      const kcalMin = Math.round(pMin * kMin / 100);
+      const kcalMax = Math.round(pMax * kMax / 100);
+      const confidence = Number.isFinite(Number(result.confidence)) ? Math.round(Number(result.confidence) * 100) : null;
+      panel.textContent = `AI 视觉粗估：${result.category || '食品'}，份量约 ${Math.round(pMin)}–${Math.round(pMax)} 克；热量约 ${kcalMin}–${kcalMax} 千卡${confidence === null ? '' : `（模型置信度约 ${confidence}%）`}。单张照片无法精准测重，建议核对包装或称重。`;
+      panel.classList.remove('hidden');
+      $('#nutrition-food').value = result.item || '';
+      $('#nutrition-grams').value = Math.round((pMin + pMax) / 2);
+      renderFood3D(result.item || result.category, (pMin + pMax) / 2, `AI 估算 ${Math.round(pMin)}–${Math.round(pMax)} 克`);
+    } else {
+      panel.textContent = `AI 识别为${result.category || '食品'}：${result.item || ''}。当前模型没有返回可靠的份量区间，请称重或手动填写。`;
+      panel.classList.remove('hidden');
+      $('#nutrition-food').value = result.item || '';
+    }
+  }
+  function extractBarcode(rawValue) {
+    const value = String(rawValue || '').trim();
+    if (/^\d{8,14}$/.test(value)) return value;
+    const matches = value.match(/\d{8,14}/g);
+    return matches ? matches[matches.length - 1] : '';
+  }
+  async function lookupFoodBarcode() {
+    const code = extractBarcode($('#food-barcode').value);
+    const status = $('#barcode-status');
+    if (!code) { status.textContent = '未识别到 8 到 14 位商品条码，请检查后重新输入。'; return; }
+    $('#food-barcode').value = code;
+    status.textContent = '正在查询食品数据库…';
+    try {
+      const data = await api('/api/nutrition/barcode', { code });
+      $('#nutrition-food').value = data.food || '';
+      $('#nutrition-source').value = data.source || '';
+      if (data.kcal_per_100g !== null && data.kcal_per_100g !== undefined) $('#nutrition-kcal').value = data.kcal_per_100g;
+      if (data.suggested_grams) $('#nutrition-grams').value = data.suggested_grams;
+      if (data.kcal_per_100g !== null && data.kcal_per_100g !== undefined) {
+        nutritionRecords[data.food] = { kcal_per_100g: data.kcal_per_100g, source: data.source || '', updated_at: new Date().toLocaleString('zh-CN') };
+        renderNutritionCatalog();
+      }
+      status.textContent = `${data.brand ? `${data.brand} · ` : ''}${data.category || '食品'}${data.package_quantity ? ` · 包装：${data.package_quantity}` : ''}${data.kcal_per_100g == null ? ' · 未查到热量，请看包装标签' : ` · ${data.kcal_per_100g} 千卡/100克`}`;
+      $('#nutrition-ai-result').textContent = data.notice || '商品信息已载入，请核对包装标示和实际食用重量。';
+      $('#nutrition-ai-result').classList.remove('hidden');
+      renderFood3D(data.food, data.suggested_grams || 100, '条码商品包装示意');
+    } catch (err) {
+      status.textContent = err.message || '商品查询失败；可手动录入包装上的热量。';
+    }
+  }
+  async function stopBarcodeScanner() {
+    barcodeScanning = false;
+    if (barcodeFrame) cancelAnimationFrame(barcodeFrame);
+    barcodeFrame = 0;
+    if (barcodeStream) barcodeStream.getTracks().forEach(track => track.stop());
+    barcodeStream = null;
+    const video = $('#barcode-video');
+    if (video) video.srcObject = null;
+    $('#barcode-scanner').classList.add('hidden');
+  }
+  async function startBarcodeScanner() {
+    const status = $('#barcode-status');
+    if (!('BarcodeDetector' in window)) {
+      status.textContent = '此浏览器未提供条码识别功能；请在上方手动输入商品条码。';
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      status.textContent = '当前页面无法访问摄像头，请使用 localhost/HTTPS 并检查浏览器权限。';
+      return;
+    }
+    try {
+      const available = await window.BarcodeDetector.getSupportedFormats();
+      const formats = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'qr_code'].filter(format => available.includes(format));
+      if (!formats.length) { status.textContent = '当前设备不支持常见商品条码格式，请手动输入条码。'; return; }
+      barcodeStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      const video = $('#barcode-video');
+      video.srcObject = barcodeStream;
+      $('#barcode-scanner').classList.remove('hidden');
+      await video.play();
+      const detector = new window.BarcodeDetector({ formats });
+      barcodeScanning = true;
+      status.textContent = '将商品条码放入摄像头画面中…';
+      const scanFrame = async () => {
+        if (!barcodeScanning) return;
+        try {
+          const found = await detector.detect(video);
+          if (found.length) {
+            const code = extractBarcode(found[0].rawValue);
+            if (code) {
+              $('#food-barcode').value = code;
+              await stopBarcodeScanner();
+              await lookupFoodBarcode();
+              return;
+            }
+          }
+        } catch (_) {}
+        barcodeFrame = requestAnimationFrame(scanFrame);
+      };
+      barcodeFrame = requestAnimationFrame(scanFrame);
+    } catch (err) {
+      await stopBarcodeScanner();
+      status.textContent = `无法启动扫码摄像头：${err.message}。也可手动输入商品条码。`;
+    }
   }
   async function loadNutritionCatalog() {
     if (!localMode) {
@@ -124,6 +253,14 @@
       card.querySelector('.confirm-remove').addEventListener('click', () => confirmInventory(locker.id, 'remove'));
       card.querySelector('.confirm-add').addEventListener('click', () => confirmInventory(locker.id, 'add'));
       els.grid.append(card);
+    });
+    document.querySelectorAll('.wire-door').forEach(button => {
+      const slot = Number(button.dataset.slot);
+      const door = state.lockers[slot - 1]?.doorOpen;
+      button.classList.toggle('door-open', door === true);
+      button.classList.toggle('door-unknown', door === null);
+      button.setAttribute('aria-label', `${slot}号格，${door === null ? '门磁未知' : door ? '门已打开' : '门已关闭'}；点击切换`);
+      button.querySelector('small').textContent = door === null ? '未知' : door ? '已打开' : '已关闭';
     });
     if (els.hardwareInfo && state.hardware) {
       const h = state.hardware;
@@ -247,6 +384,7 @@
       els.visionResult.className = 'vision-result';
       els.visionResult.textContent = `识别结果：${result.item || '未识别'} · ${result.category || '通用'} · ${result.desc || ''}`;
       if (result.item) $('#nutrition-food').value = result.item;
+      showVisionFoodEstimate(result);
       els.mediaStatus.textContent = `视觉识别完成（${result.mode || 'mock'}）`;
       addLog(`视觉识别：${result.item || '未识别'}`, 'query');
     } catch (err) {
@@ -304,6 +442,15 @@
   document.querySelectorAll('[data-command]').forEach(button => button.addEventListener('click', () => { els.input.value = button.dataset.command; els.input.focus(); }));
   $('#clear-log').addEventListener('click', () => els.log.replaceChildren());
   $('#nutrition-form').addEventListener('submit', estimateNutrition);
+  $('#lookup-food-barcode').addEventListener('click', lookupFoodBarcode);
+  $('#scan-food-barcode').addEventListener('click', startBarcodeScanner);
+  $('#stop-barcode-scanner').addEventListener('click', stopBarcodeScanner);
+  $('#food-barcode').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); lookupFoodBarcode(); } });
+  document.querySelectorAll('.wire-door').forEach(button => button.addEventListener('click', () => {
+    const slot = Number(button.dataset.slot);
+    const door = state.lockers[slot - 1]?.doorOpen;
+    runDoorAction(slot, door === true ? '关闭' : '打开');
+  }));
   loadNutritionCatalog();
   if (location.protocol === 'file:') setConnection(true); else { setConnection(true); }
   if (!localMode) fetch('/api/state').then(r => r.json()).then(data => { state = normalizeState(data); state.hardware = data; render(); }).catch(() => {});
