@@ -3,6 +3,7 @@
   const API_BASE = '';
   const STORAGE_KEY = 'smart-locker-mvp-state-v1';
   const NUTRITION_STORAGE_KEY = 'smart-locker-nutrition-v1';
+  const HABIT_STORAGE_KEY = 'smart-locker-habits-v1';
   const initial = { lockers: Array.from({ length: 4 }, (_, i) => ({ id: i + 1, doorOpen: false, items: [] })), actionCount: 0 };
   const $ = (sel) => document.querySelector(sel);
   const els = { form: $('#command-form'), input: $('#command-input'), execute: $('#execute-button'), feedback: $('#feedback'), grid: $('#locker-grid'), template: $('#locker-template'), count: $('#action-count'), log: $('#log-list'), recentDictation: $('#recent-dictation'), recentCommand: $('#recent-command'), connection: $('#connection-label'), mode: $('#mode-pill'), record: $('#record-button'), vision: $('#vision-button'), mediaStatus: $('#media-status'), visionResult: $('#vision-result'), hardwareInfo: $('#hardware-info') };
@@ -12,6 +13,10 @@
   let barcodeStream = null;
   let barcodeScanning = false;
   let barcodeFrame = 0;
+  let habitData = loadHabitData();
+  let habitRecognition = null;
+  let habitListening = false;
+  let editingRoutineId = null;
 
   function loadState() {
     try { const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)); if (saved && Array.isArray(saved.lockers)) return normalizeState(saved); } catch (_) {}
@@ -61,6 +66,167 @@
       list.append(item);
     });
   }
+  function loadHabitData() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(HABIT_STORAGE_KEY) || '{}');
+      return { wakeName: String(saved.wakeName || ''), routines: Array.isArray(saved.routines) ? saved.routines.filter(x => x && x.id && x.name) : [] };
+    } catch (_) { return { wakeName: '', routines: [] }; }
+  }
+  function saveHabitData() {
+    try { localStorage.setItem(HABIT_STORAGE_KEY, JSON.stringify(habitData)); } catch (_) {}
+  }
+  function splitHabitList(value) {
+    return [...new Set(String(value || '').split(/[,，、\n]/u).map(x => x.trim()).filter(Boolean))];
+  }
+  function renderHabitRoutines() {
+    const list = $('#habit-routine-list');
+    if (!list) return;
+    list.replaceChildren();
+    if (!habitData.routines.length) {
+      const empty = document.createElement('li'); empty.className = 'habit-empty';
+      empty.textContent = '还没有保存场景。可添加“开车去公司”以及“车钥匙、公司卡”。'; list.append(empty);
+    }
+    habitData.routines.forEach(routine => {
+      const row = document.createElement('li'); row.className = 'habit-routine';
+      const copy = document.createElement('span'); copy.className = 'habit-routine-copy';
+      const title = document.createElement('strong'); title.textContent = routine.name;
+      const details = document.createElement('small'); details.textContent = `${(routine.items || []).join('、')} · 触发：${(routine.triggers || []).join('、')}`;
+      copy.append(title, details);
+      const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'text-button'; edit.textContent = '编辑';
+      edit.addEventListener('click', () => {
+        editingRoutineId = routine.id;
+        $('#habit-routine-name').value = routine.name;
+        $('#habit-triggers').value = (routine.triggers || []).join('，');
+        $('#habit-items').value = (routine.items || []).join('，');
+        $('#habit-cancel-edit').classList.remove('hidden');
+        $('#habit-routine-name').focus();
+      });
+      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'text-button'; remove.textContent = '删除';
+      remove.addEventListener('click', () => {
+        habitData.routines = habitData.routines.filter(item => item.id !== routine.id);
+        saveHabitData(); renderHabitRoutines();
+      });
+      row.append(copy, edit, remove); list.append(row);
+    });
+  }
+  function normalizeHabitText(value) { return String(value || '').toLocaleLowerCase().replace(/[\s，,。.!！?？、：:]/gu, ''); }
+  function findHabitRoutine(text) {
+    const normalized = normalizeHabitText(text);
+    return habitData.routines
+      .map(routine => ({ routine, score: (routine.triggers || []).map(normalizeHabitText).filter(Boolean).filter(trigger => normalized.includes(trigger)).sort((a, b) => b.length - a.length)[0]?.length || 0 }))
+      .filter(entry => entry.score > 0)
+      .sort((a, b) => b.score - a.score)[0]?.routine || null;
+  }
+  function recommendHabitRoutine(routine, sourceText) {
+    routine.useCount = Number(routine.useCount || 0) + 1;
+    routine.lastUsedAt = new Date().toISOString();
+    saveHabitData(); renderHabitRoutines();
+    const title = $('#habit-reminder-title');
+    const context = $('#habit-reminder-context');
+    const items = $('#habit-reminder-items');
+    title.textContent = `${routine.name} · 出门清单`;
+    context.textContent = sourceText ? `识别到“${sourceText}”，为你列出这次常用物品。` : '按你保存的习惯，提醒你检查这些物品。';
+    items.replaceChildren();
+    (routine.items || []).forEach(itemName => {
+      const row = document.createElement('li'); row.className = 'habit-reminder-item';
+      const label = document.createElement('span'); label.textContent = itemName;
+      const found = state.lockers.flatMap(locker => locker.items.map(item => ({ item, lockerId: locker.id })))
+        .find(entry => normalizeHabitText(entry.item).includes(normalizeHabitText(itemName)) || normalizeHabitText(itemName).includes(normalizeHabitText(entry.item)));
+      if (found) {
+        const location = document.createElement('small'); location.textContent = `在 ${found.lockerId} 号格`;
+        const open = document.createElement('button'); open.type = 'button'; open.className = 'door-control'; open.textContent = `打开 ${found.lockerId} 号格`;
+        open.addEventListener('click', () => runDoorAction(found.lockerId, '打开'));
+        row.append(label, location, open);
+      } else {
+        const missing = document.createElement('small'); missing.textContent = '库存中还没有登记位置'; row.append(label, missing);
+      }
+      items.append(row);
+    });
+    if (!(routine.items || []).length) {
+      const empty = document.createElement('li'); empty.className = 'habit-empty'; empty.textContent = '这个场景还没有物品清单，请在“我的习惯与出行场景”中添加。'; items.append(empty);
+    }
+    const dialog = $('#habit-reminder');
+    if (typeof dialog.showModal === 'function' && !dialog.open) dialog.showModal();
+  }
+  function handleHabitUtterance(text) {
+    const wakeName = normalizeHabitText(habitData.wakeName);
+    const normalized = normalizeHabitText(text);
+    const wakePhrase = wakeName ? `小${wakeName}` : '';
+    const woke = Boolean(wakePhrase && normalized.includes(wakePhrase));
+    let routine = findHabitRoutine(text);
+    if (!routine && woke) {
+      routine = [...habitData.routines].sort((a, b) => Number(b.useCount || 0) - Number(a.useCount || 0))[0] || null;
+    }
+    if (!routine) return false;
+    const cleanSource = String(text).trim();
+    recommendHabitRoutine(routine, cleanSource || (woke ? '唤醒词' : text));
+    return true;
+  }
+  function setHabitListening(enabled) {
+    habitListening = enabled;
+    const button = $('#habit-listen-button');
+    button.textContent = enabled ? '停止唤醒监听' : '启动唤醒监听';
+    button.classList.toggle('recording', enabled);
+    $('#habit-listen-status').textContent = enabled ? '正在本机浏览器监听中文语音' : '未启动监听';
+  }
+  function toggleHabitListening() {
+    if (habitListening) {
+      setHabitListening(false);
+      try { habitRecognition?.stop(); } catch (_) {}
+      return;
+    }
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+      $('#habit-listen-status').textContent = '此浏览器不支持语音唤醒，请使用录音听写按钮';
+      return;
+    }
+    habitRecognition = new Recognition();
+    habitRecognition.lang = 'zh-CN';
+    habitRecognition.continuous = true;
+    habitRecognition.interimResults = false;
+    habitRecognition.onresult = event => {
+      const result = event.results[event.results.length - 1];
+      if (!result?.isFinal) return;
+      const text = result[0]?.transcript || '';
+      if (!text) return;
+      els.recentDictation.textContent = text;
+      els.mediaStatus.textContent = `听到：${text}`;
+      if (handleHabitUtterance(text)) addLog(`场景提醒：${text}`, 'inventory');
+    };
+    habitRecognition.onerror = event => {
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        setHabitListening(false);
+        $('#habit-listen-status').textContent = '麦克风权限未开启';
+      }
+    };
+    habitRecognition.onend = () => {
+      if (habitListening) { try { habitRecognition.start(); } catch (_) {} }
+    };
+    try { habitRecognition.start(); setHabitListening(true); }
+    catch (_) { setHabitListening(false); $('#habit-listen-status').textContent = '无法启动语音监听，请检查麦克风权限'; }
+  }
+  function saveHabitRoutine(event) {
+    event.preventDefault();
+    const name = $('#habit-routine-name').value.trim();
+    const triggers = splitHabitList($('#habit-triggers').value);
+    const items = splitHabitList($('#habit-items').value);
+    if (!name || !triggers.length || !items.length) return;
+    const id = editingRoutineId || `routine-${Date.now()}`;
+    const existing = habitData.routines.find(item => item.id === id) || {};
+    const next = { ...existing, id, name, triggers, items };
+    habitData.routines = [...habitData.routines.filter(item => item.id !== id), next];
+    editingRoutineId = null;
+    event.currentTarget.reset();
+    $('#habit-cancel-edit').classList.add('hidden');
+    saveHabitData(); renderHabitRoutines();
+    $('#habit-listen-status').textContent = `已记住“${name}”场景`;
+  }
+  function cancelHabitEdit() {
+    editingRoutineId = null;
+    $('#habit-form').reset();
+    $('#habit-cancel-edit').classList.add('hidden');
+  }
+
   function renderFood3D(food, grams, note) {
     const orb = $('.food-orb');
     const icon = $('#food-3d-icon');
@@ -360,6 +526,7 @@
         els.input.value = data.text || '';
         els.recentDictation.textContent = data.text || '没有听清';
         els.mediaStatus.textContent = data.text ? '听写完成，请核对文字' : '没有听清，请重录';
+        if (data.text && handleHabitUtterance(data.text)) addLog(`场景提醒：${data.text}`, 'inventory');
       }
     } catch (err) {
       recording = false;
@@ -395,6 +562,14 @@
     }
   }
   els.record.addEventListener('click', toggleRecording);
+  $('#habit-wake-name').value = habitData.wakeName;
+  $('#habit-wake-name').addEventListener('input', event => { habitData.wakeName = event.currentTarget.value.trim(); saveHabitData(); });
+  $('#habit-listen-button').addEventListener('click', toggleHabitListening);
+  $('#habit-form').addEventListener('submit', saveHabitRoutine);
+  $('#habit-example').addEventListener('click', () => { $('#habit-routine-name').value = '开车去公司'; $('#habit-triggers').value = '开车去公司，我要去公司'; $('#habit-items').value = '车钥匙，公司卡'; $('#habit-routine-name').focus(); });
+  $('#habit-cancel-edit').addEventListener('click', cancelHabitEdit);
+  $('#habit-reminder').addEventListener('click', event => { if (event.target === event.currentTarget) event.currentTarget.close(); });
+  renderHabitRoutines();
   els.vision.addEventListener('click', identifyVision);
   els.form.addEventListener('submit', async event => {
     event.preventDefault(); const command = els.input.value.trim(); if (!command) return;

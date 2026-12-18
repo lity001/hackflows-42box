@@ -36,6 +36,19 @@
       <div class="recent-grid"><div class="recent-item"><span class="recent-icon mic" aria-hidden="true">◉</span><span><small>最近听写</small><strong id="recent-dictation">暂无语音听写</strong></span></div><div class="recent-item"><span class="recent-icon command" aria-hidden="true">⌘</span><span><small>最近命令</small><strong id="recent-command">暂无命令</strong></span></div></div>
     </section>
 
+    <section class="panel habit-panel" aria-labelledby="habit-title">
+      <div class="section-heading compact"><div><p class="eyebrow">PERSONAL ROUTINES</p><h2 id="habit-title">我的习惯与出行场景</h2></div><span class="extension-badge">仅保存在本机浏览器</span></div>
+      <p class="extension-copy">设置唤醒名字和常用清单。启动语音监听并授权麦克风后，说“小 + 名字”可弹出常用清单；直接说场景（如“我要开车去公司”）也会匹配。浏览器语音识别可能使用浏览器供应商的语音服务；开门仍需点击确认。</p>
+      <div class="habit-controls"><label>唤醒名字（例如“松果”，说“小松果”）<input id="habit-wake-name" maxlength="20" placeholder="例如：松果"></label><button id="habit-listen-button" class="media-button" type="button">启动唤醒监听</button><span id="habit-listen-status" class="media-status" aria-live="polite">未启动监听</span></div>
+      <form id="habit-form" class="habit-form">
+        <label>场景名称<input id="habit-routine-name" maxlength="40" placeholder="例如：开车去公司" required></label>
+        <label>触发说法（逗号分隔）<input id="habit-triggers" maxlength="180" placeholder="开车去公司，我要去公司" required></label>
+        <label>需要带的物品（逗号分隔）<input id="habit-items" maxlength="240" placeholder="车钥匙，公司卡" required></label>
+        <div class="habit-actions"><button class="primary-action" type="submit">保存习惯清单</button><button id="habit-example" class="text-button" type="button">填入开车去公司示例</button><button id="habit-cancel-edit" class="text-button hidden" type="button">取消编辑</button></div>
+      </form>
+      <ul id="habit-routine-list" class="habit-routine-list" aria-live="polite"></ul>
+    </section>
+
     <div class="dashboard-grid">
       <section class="panel lockers-panel" aria-labelledby="lockers-title">
         <div class="section-heading compact"><div><p class="eyebrow">LIVE OVERVIEW</p><h2 id="lockers-title">柜格状态</h2></div><span class="update-label"><span class="status-dot"></span>实时状态</span></div>
@@ -78,6 +91,13 @@
 
     <footer><span class="footer-mark">▦</span>智能储物柜 <span class="footer-sep">·</span> 操作记录仅供本次调试查看<span class="mode-pill" id="mode-pill">连接中</span></footer>
   </main>
+  <dialog id="habit-reminder" class="habit-dialog" aria-labelledby="habit-reminder-title">
+    <form method="dialog"><button class="dialog-close" aria-label="关闭提醒">×</button></form>
+    <p class="eyebrow">SMART CHECKLIST</p><h2 id="habit-reminder-title">出门前清单</h2><p id="habit-reminder-context" class="extension-copy"></p>
+    <ul id="habit-reminder-items" class="habit-reminder-items"></ul>
+    <p class="habit-dialog-note">清单仅作提醒；需要打开储物格时，请点击对应按钮。</p>
+    <form method="dialog"><button class="primary-action">知道了</button></form>
+  </dialog>
   <template id="locker-template">
     <article class="locker-card"><div class="locker-top"><span class="locker-number"></span><span class="door-badge"></span></div><div class="locker-visual" aria-hidden="true"><span class="locker-door"><i></i></span><span class="locker-light"></span></div><div class="locker-bottom"><span class="inventory-label">格内物品</span><span class="inventory-value"></span></div><div class="door-actions"><button type="button" class="door-control open-door">开门</button><button type="button" class="door-control close-door">关门</button></div><div class="inventory-actions hidden"><button type="button" class="confirm-button confirm-remove">确认取出</button><button type="button" class="confirm-button confirm-add">确认存入</button></div></article>
   </template>
