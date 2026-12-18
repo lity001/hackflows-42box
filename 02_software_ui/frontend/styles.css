@@ -44,3 +44,5 @@
   color: #604915;
   font-size: 13px;
 }
+
+.door-actions{display:flex;gap:6px;margin-top:8px}.door-control{flex:1;border:1px solid #dce8df;border-radius:6px;background:#f5faf6;color:#467255;padding:6px 4px;font:inherit;font-size:9px;cursor:pointer}.door-control.close-door{color:#77685a;background:#fbf8f4;border-color:#eee5dc}.door-control:hover{filter:brightness(.97)}.is-unknown .door-badge{color:#8b6c48;background:#fff5e7}.legend-dot.unknown{background:#c89b5c}.hardware-info{margin-top:12px;padding:9px 11px;border-radius:8px;background:#f7f9f7;color:#718078;font-size:9px;line-height:1.7;overflow-wrap:anywhere}

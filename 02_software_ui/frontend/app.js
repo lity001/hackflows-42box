@@ -4,7 +4,7 @@
   const STORAGE_KEY = 'smart-locker-mvp-state-v1';
   const initial = { lockers: Array.from({ length: 4 }, (_, i) => ({ id: i + 1, doorOpen: false, items: [] })), actionCount: 0 };
   const $ = (sel) => document.querySelector(sel);
-  const els = { form: $('#command-form'), input: $('#command-input'), execute: $('#execute-button'), feedback: $('#feedback'), grid: $('#locker-grid'), template: $('#locker-template'), count: $('#action-count'), log: $('#log-list'), recentDictation: $('#recent-dictation'), recentCommand: $('#recent-command'), connection: $('#connection-label'), mode: $('#mode-pill'), record: $('#record-button'), vision: $('#vision-button'), mediaStatus: $('#media-status'), visionResult: $('#vision-result') };
+  const els = { form: $('#command-form'), input: $('#command-input'), execute: $('#execute-button'), feedback: $('#feedback'), grid: $('#locker-grid'), template: $('#locker-template'), count: $('#action-count'), log: $('#log-list'), recentDictation: $('#recent-dictation'), recentCommand: $('#recent-command'), connection: $('#connection-label'), mode: $('#mode-pill'), record: $('#record-button'), vision: $('#vision-button'), mediaStatus: $('#media-status'), visionResult: $('#vision-result'), hardwareInfo: $('#hardware-info') };
   let state = loadState();
   let localMode = location.protocol === 'file:';
 
@@ -25,7 +25,8 @@
       if (!items.length && (slot.item || slot.quantity)) items = slot.item ? [`${slot.item}${Number(slot.quantity) > 1 ? ` × ${slot.quantity}` : ''}`] : [];
       if (typeof items === 'string') items = items ? [items] : [];
       if (!Array.isArray(items)) items = items && typeof items === 'object' ? Object.entries(items).filter(([,n]) => Number(n) > 0).map(([name,n]) => `${name} × ${n}`) : [];
-      return { id, doorOpen: Boolean(found.doorOpen ?? found.isOpen ?? found.open ?? door.open ?? found.door_status === 'open'), items: items.map(x => typeof x === 'string' ? x : `${x.name ?? x.item ?? '物品'}${x.quantity > 1 ? ` × ${x.quantity}` : ''}`) };
+      const rawDoor = found.doorOpen ?? found.isOpen ?? found.open ?? door.open ?? (found.door_status === 'open' ? true : found.door_status === 'closed' ? false : null);
+      return { id, doorOpen: rawDoor === true ? true : rawDoor === false ? false : null, items: items.map(x => typeof x === 'string' ? x : `${x.name ?? x.item ?? '物品'}${x.quantity > 1 ? ` × ${x.quantity}` : ''}`) };
     });
     return { lockers, actionCount: Number(data.actionCount ?? data.action_count ?? data.actions ?? 0) };
   }
@@ -36,16 +37,22 @@
     els.grid.replaceChildren();
     state.lockers.forEach(locker => {
       const card = els.template.content.firstElementChild.cloneNode(true);
-      card.classList.toggle('is-open', locker.doorOpen);
+      card.classList.toggle('is-open', locker.doorOpen === true); card.classList.toggle('is-unknown', locker.doorOpen === null);
       card.querySelector('.locker-number').textContent = `格子 ${locker.id}`;
-      card.querySelector('.door-badge').textContent = locker.doorOpen ? '门已打开' : '门已关闭';
+      card.querySelector('.door-badge').textContent = locker.doorOpen === null ? '门磁未知' : locker.doorOpen ? '门已打开' : '门已关闭';
       card.querySelector('.inventory-value').textContent = locker.items.length ? locker.items.join('、') : '空';
       const actions = card.querySelector('.inventory-actions');
       actions.classList.remove('hidden');
+      card.querySelector('.open-door').addEventListener('click', () => runDoorAction(locker.id, '打开'));
+      card.querySelector('.close-door').addEventListener('click', () => runDoorAction(locker.id, '关闭'));
       card.querySelector('.confirm-remove').addEventListener('click', () => confirmInventory(locker.id, 'remove'));
       card.querySelector('.confirm-add').addEventListener('click', () => confirmInventory(locker.id, 'add'));
       els.grid.append(card);
     });
+    if (els.hardwareInfo && state.hardware) {
+      const h = state.hardware;
+      els.hardwareInfo.textContent = `模式：${h.hardware_mode || 'sim'} · 协议：${h.protocol || 'pinea-7byte-v1'} · 串口：${h.serial_port || '模拟'}${h.serial_baud ? ` / ${h.serial_baud}` : ''}`;
+    }
     persist();
   }
   function addLog(message, kind = 'query') {
@@ -76,25 +83,47 @@
   function classify(data, command) {
     const d = unwrap(data);
     const type = String(d.type ?? d.intent ?? d.action ?? d.commandType ?? '').toLowerCase();
-    const isOpen = ['open', 'unlock', 'control', 'door_open'].some(k => type.includes(k)) || d.doorAction === 'open' || d.action === 'open';
+    const isOpen = ['open', 'unlock', 'door_open'].some(k => type.includes(k)) || d.doorAction === 'open';
+    const isClose = ['close', 'door_close'].some(k => type.includes(k)) || d.doorAction === 'close';
     const lockerId = Number(d.lockerId ?? d.slot ?? d.compartmentId ?? d.doorId ?? (command.match(/(?:格|门|号)\s*([1-4一二三四])/u) || [])[1] ?? 0);
     const responseText = d.message ?? d.reply ?? d.response ?? d.answer ?? d.text;
     if (d.state) state = normalizeState(d.state);
     else if (Array.isArray(d.lockers) || Array.isArray(d.compartments) || d.doors || d.slots) state = normalizeState(d);
-    else if (d.locker || d.compartment) {
-      const one = d.locker ?? d.compartment, id = Number(one.id ?? lockerId);
-      if (id >= 1 && id <= 4) state.lockers[id - 1] = normalizeState({ lockers: [one] }).lockers[0];
-    }
-    if (Number.isFinite(Number(d.actionCount ?? d.action_count))) state.actionCount = Number(d.actionCount ?? d.action_count);
-    else if (isOpen && d.actionExecuted !== false) state.actionCount++;
+    if (d.state?.hardware_mode) state.hardware = d.state;
+    if (Number.isFinite(Number(d.actionCount ?? d.action_count ?? d.state?.action_count))) state.actionCount = Number(d.actionCount ?? d.action_count ?? d.state.action_count);
     render();
-    if (isOpen) {
-      showFeedback('open', '开门指令已执行', responseText || (lockerId ? `已向 ${lockerId} 号格发送开门指令。` : '已向储物柜发送开门指令。'));
-      addLog(`开门：${lockerId ? `${lockerId} 号格` : '储物柜'}`, 'open');
+    const h = d.hardware || {};
+    if (h.hardware) state.hardware = { ...(state.hardware || {}), protocol: h.protocol, serial_port: h.port, serial_baud: h.baud };
+    if (h.sent_frame || h.status_frame || h.ack_frame) {
+      const trace = [h.sent_frame && `发送 ${h.sent_frame}`, h.ack_frame && `ACK ${h.ack_frame}`, h.status_frame && `STATUS ${h.status_frame}`].filter(Boolean).join(' · ');
+      if (els.hardwareInfo && trace) els.hardwareInfo.textContent = `${h.hardware === 'serial' ? '实体串口' : '模拟硬件'} · ${h.protocol || 'pinea-7byte-v1'}${h.port ? ` · ${h.port}` : ''}${h.baud ? ` / ${h.baud}` : ''} · ${trace}`;
+    }
+    if (isOpen || isClose) {
+      const confirmed = h.confirmed === true || (d.state?.hardware_mode === 'sim' && typeof h.open === 'boolean');
+      const verb = isOpen ? '打开' : '关闭';
+      showFeedback(confirmed ? (isOpen ? 'open' : 'query') : 'error', confirmed ? `${verb}已确认` : `${verb}状态未确认`, responseText || (confirmed ? `${lockerId}号门磁已反馈${h.open ? '打开' : '关闭'}。` : '控制未获得有效门磁反馈。'));
+      addLog(`${confirmed ? '已确认' : '未确认'}${verb}：${lockerId}号门`, isOpen ? 'open' : 'query');
     } else {
-      showFeedback('query', '查询完成 · 未触发柜门动作', responseText || '已读取储物柜信息，柜门状态没有改变。');
+      showFeedback('query', '查询完成 · 未触发柜门动作', responseText || '已读取信息，柜门状态没有改变。');
       addLog(`查询：${command}`, 'query');
     }
+  }
+  async function runDoorAction(slot, action) {
+    const command = `${action}${slot}号门`;
+    els.input.value = command;
+    els.recentCommand.textContent = command;
+    els.execute.disabled = true;
+    try {
+      const data = await api('/api/command', { text: command });
+      classify(data, command);
+      setConnection(true);
+    } catch (err) {
+      setConnection(false);
+      showFeedback('error', `${action}失败`, `${err.message}；门磁状态按未知处理。`);
+      if (state.lockers[slot - 1]) state.lockers[slot - 1].doorOpen = null;
+      render();
+      addLog(`${action}失败：${slot}号门`, 'query');
+    } finally { els.execute.disabled = false; }
   }
   let recording = false;
   async function toggleRecording() {
@@ -160,7 +189,13 @@
       if (localMode) { const result = localCommand(command); classify(result, command); setConnection(true); }
       else { const data = await api('/api/command', { text: command }); classify(data, command); setConnection(true); }
     } catch (err) {
-      setConnection(false); showFeedback('error', '命令未能完成', `${err.message}。检查后端服务，或直接打开页面使用本地调试模式。`); addLog(`失败：${command}`, 'query');
+      setConnection(false);
+      const doorSlot = Number((command.match(/([1-4])\s*号/) || [])[1]);
+      if (doorSlot && /门/u.test(command) && /打开|开门|开启|关闭|关门|关上|关好/u.test(command)) {
+        state.lockers[doorSlot - 1].doorOpen = null;
+        render();
+      }
+      showFeedback('error', '命令未能完成', `${err.message}。检查后端服务或实体门磁状态。`); addLog(`失败：${command}`, 'query');
     } finally { els.execute.disabled = false; els.execute.innerHTML = '<span>执行</span><span aria-hidden="true">→</span>'; }
   });
   async function confirmInventory(lockerId, action) {
@@ -192,6 +227,7 @@
   document.querySelectorAll('[data-command]').forEach(button => button.addEventListener('click', () => { els.input.value = button.dataset.command; els.input.focus(); }));
   $('#clear-log').addEventListener('click', () => els.log.replaceChildren());
   if (location.protocol === 'file:') setConnection(true); else { setConnection(true); }
+  if (!localMode) fetch('/api/state').then(r => r.json()).then(data => { state = normalizeState(data); state.hardware = data; render(); }).catch(() => {});
   render();
 })();
 

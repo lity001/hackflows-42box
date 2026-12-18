@@ -40,7 +40,7 @@
       <section class="panel lockers-panel" aria-labelledby="lockers-title">
         <div class="section-heading compact"><div><p class="eyebrow">LIVE OVERVIEW</p><h2 id="lockers-title">柜格状态</h2></div><span class="update-label"><span class="status-dot"></span>实时状态</span></div>
         <div class="locker-grid" id="locker-grid" aria-live="polite"></div>
-        <div class="legend"><span><i class="legend-dot closed"></i>门已关闭</span><span><i class="legend-dot open"></i>门已打开</span></div>
+        <div class="legend"><span><i class="legend-dot closed"></i>门已关闭</span><span><i class="legend-dot open"></i>门已打开</span><span><i class="legend-dot unknown"></i>门磁未知</span></div><div class="hardware-info" id="hardware-info">等待后端硬件状态…</div>
       </section>
       <section class="panel log-panel" aria-labelledby="log-title">
         <div class="section-heading compact"><div><p class="eyebrow">ACTIVITY</p><h2 id="log-title">操作日志</h2></div><button class="text-button" id="clear-log" type="button">清空</button></div>
@@ -51,7 +51,7 @@
     <footer><span class="footer-mark">▦</span>智能储物柜 <span class="footer-sep">·</span> 操作记录仅供本次调试查看<span class="mode-pill" id="mode-pill">连接中</span></footer>
   </main>
   <template id="locker-template">
-    <article class="locker-card"><div class="locker-top"><span class="locker-number"></span><span class="door-badge"></span></div><div class="locker-visual" aria-hidden="true"><span class="locker-door"><i></i></span><span class="locker-light"></span></div><div class="locker-bottom"><span class="inventory-label">格内物品</span><span class="inventory-value"></span></div><div class="inventory-actions hidden"><button type="button" class="confirm-button confirm-remove">确认取出</button><button type="button" class="confirm-button confirm-add">确认存入</button></div></article>
+    <article class="locker-card"><div class="locker-top"><span class="locker-number"></span><span class="door-badge"></span></div><div class="locker-visual" aria-hidden="true"><span class="locker-door"><i></i></span><span class="locker-light"></span></div><div class="locker-bottom"><span class="inventory-label">格内物品</span><span class="inventory-value"></span></div><div class="door-actions"><button type="button" class="door-control open-door">开门</button><button type="button" class="door-control close-door">关门</button></div><div class="inventory-actions hidden"><button type="button" class="confirm-button confirm-remove">确认取出</button><button type="button" class="confirm-button confirm-add">确认存入</button></div></article>
   </template>
 </body>
 </html>
