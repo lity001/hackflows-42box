@@ -4,6 +4,7 @@
   const STORAGE_KEY = 'smart-locker-mvp-state-v1';
   const NUTRITION_STORAGE_KEY = 'smart-locker-nutrition-v1';
   const HABIT_STORAGE_KEY = 'smart-locker-habits-v1';
+  const HABIT_OUTBOX_KEY = 'smart-locker-habit-outbox-v1';
   const LOCAL_MEMORY_KEY = 'smart-locker-local-memory-v1';
   let localMemoryRecords = [];
   try { localMemoryRecords = JSON.parse(localStorage.getItem(LOCAL_MEMORY_KEY) || '[]'); if (!Array.isArray(localMemoryRecords)) localMemoryRecords = []; } catch (_) { localMemoryRecords = []; }
@@ -17,9 +18,12 @@
   let barcodeScanning = false;
   let barcodeFrame = 0;
   let habitData = loadHabitData();
+  let habitRevision = 0;
+  let habitSyncBusy = false;
   let habitRecognition = null;
   let habitListening = false;
   let editingRoutineId = null;
+  let activeHabitScene = null;
 
   function loadState() {
     try { const saved = JSON.parse(localStorage.getItem(STORAGE_KEY)); if (saved && Array.isArray(saved.lockers)) return normalizeState(saved); } catch (_) {}
@@ -92,6 +96,66 @@
   }
   function saveHabitData() {
     try { localStorage.setItem(HABIT_STORAGE_KEY, JSON.stringify(habitData)); } catch (_) {}
+    if (!localMode) queueHabitSnapshot();
+  }
+  function readHabitOutbox() {
+    try { const rows = JSON.parse(localStorage.getItem(HABIT_OUTBOX_KEY) || '[]'); return Array.isArray(rows) ? rows : []; }
+    catch (_) { return []; }
+  }
+  function writeHabitOutbox(rows) {
+    try { localStorage.setItem(HABIT_OUTBOX_KEY, JSON.stringify(rows)); } catch (_) {}
+  }
+  function queueHabitSnapshot() {
+    const queue = readHabitOutbox();
+    const eventId = `habit-ui-${crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
+    queue.push({ event_id: eventId, expected_revision: habitRevision + queue.length,
+      habits: JSON.parse(JSON.stringify(habitData)) });
+    writeHabitOutbox(queue);
+    void syncHabitOutbox();
+  }
+  async function syncHabitOutbox() {
+    if (habitSyncBusy || localMode || !navigator.onLine) return;
+    habitSyncBusy = true;
+    try {
+      const queue = readHabitOutbox();
+      while (queue.length) {
+        const event = queue[0];
+        const response = await fetch('/api/habits', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(event), cache: 'no-store' });
+        const data = await response.json().catch(() => ({}));
+        if (response.status === 409) {
+          $('#habit-listen-status').textContent = `习惯同步有版本冲突（盒端版本 ${data.current_revision ?? '?'}），本机修改仍已保留。`;
+          return;
+        }
+        if (!response.ok) throw new Error(data.message || data.error || `请求失败（${response.status}）`);
+        habitRevision = Number(data.revision ?? habitRevision + 1);
+        queue.shift();
+        writeHabitOutbox(queue);
+      }
+      $('#habit-listen-status').textContent = '习惯清单已保存到盒子本地记忆';
+    } catch (_) {
+      $('#habit-listen-status').textContent = '盒子暂时离线；习惯修改保存在本机，联网后会重试';
+    } finally { habitSyncBusy = false; }
+  }
+  async function initializeHabitSync() {
+    if (localMode) return;
+    try {
+      const response = await fetch('/api/habits', { cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || '习惯记忆读取失败');
+      habitRevision = Number(data.revision || 0);
+      if (readHabitOutbox().length) { void syncHabitOutbox(); return; }
+      const remote = data.habits && typeof data.habits === 'object' ? data.habits : { wakeName: '', routines: [] };
+      if (habitRevision > 0 || !habitData.routines.length) {
+        habitData = { wakeName: String(remote.wakeName || ''), routines: Array.isArray(remote.routines) ? remote.routines : [] };
+        try { localStorage.setItem(HABIT_STORAGE_KEY, JSON.stringify(habitData)); } catch (_) {}
+        renderHabitRoutines();
+      } else {
+        queueHabitSnapshot();
+      }
+    } catch (_) {
+      $('#habit-listen-status').textContent = '盒子记忆服务暂不可用；当前浏览器仍保留本机习惯清单';
+    }
   }
   function splitHabitList(value) {
     return [...new Set(String(value || '').split(/[,，、\n]/u).map(x => x.trim()).filter(Boolean))];
@@ -130,54 +194,156 @@
   function normalizeHabitText(value) { return String(value || '').toLocaleLowerCase().replace(/[\s，,。.!！?？、：:]/gu, ''); }
   function findHabitRoutine(text) {
     const normalized = normalizeHabitText(text);
-    return habitData.routines
+    const scored = habitData.routines
       .map(routine => ({ routine, score: (routine.triggers || []).map(normalizeHabitText).filter(Boolean).filter(trigger => normalized.includes(trigger)).sort((a, b) => b.length - a.length)[0]?.length || 0 }))
-      .filter(entry => entry.score > 0)
-      .sort((a, b) => b.score - a.score)[0]?.routine || null;
+      .filter(entry => entry.score > 0);
+    if (!scored.length) return null;
+    const best = Math.max(...scored.map(entry => entry.score));
+    const winners = scored.filter(entry => entry.score === best);
+    return new Set(winners.map(entry => entry.routine.id)).size === 1 ? winners[0].routine : null;
   }
-  function recommendHabitRoutine(routine, sourceText) {
-    routine.useCount = Number(routine.useCount || 0) + 1;
-    routine.lastUsedAt = new Date().toISOString();
-    saveHabitData(); renderHabitRoutines();
-    const title = $('#habit-reminder-title');
-    const context = $('#habit-reminder-context');
-    const items = $('#habit-reminder-items');
-    title.textContent = `${routine.name} · 出门清单`;
-    context.textContent = sourceText ? `识别到“${sourceText}”，为你列出这次常用物品。` : '按你保存的习惯，提醒你检查这些物品。';
-    items.replaceChildren();
-    (routine.items || []).forEach(itemName => {
-      const row = document.createElement('li'); row.className = 'habit-reminder-item';
-      const label = document.createElement('span'); label.textContent = itemName;
-      const found = state.lockers.flatMap(locker => locker.items.map(item => ({ item, lockerId: locker.id })))
-        .find(entry => normalizeHabitText(entry.item).includes(normalizeHabitText(itemName)) || normalizeHabitText(itemName).includes(normalizeHabitText(entry.item)));
-      if (found) {
-        const location = document.createElement('small'); location.textContent = `在 ${found.lockerId} 号格`;
-        const open = document.createElement('button'); open.type = 'button'; open.className = 'door-control'; open.textContent = `打开 ${found.lockerId} 号格`;
-        open.addEventListener('click', () => runDoorAction(found.lockerId, '打开'));
-        row.append(label, location, open);
-      } else {
-        const missing = document.createElement('small'); missing.textContent = '库存中还没有登记位置'; row.append(label, missing);
-      }
-      items.append(row);
+  function suppressedHabitUtterance(text) {
+    const normalized = normalizeHabitText(text);
+    return ['不出门', '不要出门', '别出门', '不想出门', '先不出门', '取消出门', '不去了', '不去公司',
+      '不要开门', '别开门', '先别开', '不要打开', '吗', '是不是', '要不要', '能不能', '可不可以', '是否', '怎么办']
+      .some(phrase => normalized.includes(normalizeHabitText(phrase)));
+  }
+  function localHabitSuggestions(routine) {
+    return (routine.items || []).map(requestedItem => {
+      const target = normalizeHabitText(requestedItem);
+      const rows = state.lockers.flatMap(locker => {
+        const remembered = String(locker.tracked_item || locker.item || '').trim();
+        const listed = (locker.items || []).map(item => String(item).replace(/\s*[×x]\s*\d+$/u, ''));
+        const names = [...new Set([...(remembered ? [remembered] : []), ...listed])];
+        return names.map(name => ({ slot: locker.id, item: name, quantity: Number(locker.quantity || 0),
+          normalized: normalizeHabitText(name) })).filter(entry => entry.normalized && target &&
+          (entry.normalized === target || entry.normalized.includes(target) || target.includes(entry.normalized)));
+      });
+      const exact = rows.filter(entry => entry.normalized === target);
+      const candidates = exact.length ? exact : rows;
+      const unique = [...new Map(candidates.map(item => [item.slot, item])).values()];
+      if (!exact.length && unique.length) return { requested_item: requestedItem, status: 'ambiguous_location',
+        candidates: unique.map(item => item.slot), candidate_items: unique.map(item => item.item) };
+      if (unique.length > 1) return { requested_item: requestedItem, status: 'ambiguous_location',
+        candidates: unique.map(item => item.slot), candidate_items: unique.map(item => item.item) };
+      if (!unique.length) return { requested_item: requestedItem, status: 'unregistered_location', candidates: [] };
+      const entry = unique[0];
+      return { requested_item: requestedItem, status: entry.quantity > 0 ? 'found' : 'missing',
+        slot: entry.slot, item: entry.item, quantity: entry.quantity, candidates: [entry.slot] };
     });
-    if (!(routine.items || []).length) {
-      const empty = document.createElement('li'); empty.className = 'habit-empty'; empty.textContent = '这个场景还没有物品清单，请在“我的习惯与出行场景”中添加。'; items.append(empty);
+  }
+  function recommendHabitRoutine(routine, sourceText, persistUsage = false, suggestionsArg = null, planId = null) {
+    if (persistUsage) {
+      routine.useCount = Number(routine.useCount || 0) + 1;
+      routine.lastUsedAt = new Date().toISOString();
+      saveHabitData(); renderHabitRoutines();
     }
+    const suggestions = Array.isArray(suggestionsArg) ? suggestionsArg : localHabitSuggestions(routine);
+    const targetSlots = [...new Set(suggestions.filter(entry => entry.status === 'found' && Number.isInteger(Number(entry.slot))).map(entry => Number(entry.slot)))].sort((a, b) => a - b);
+    activeHabitScene = { routineId: routine.id, planId, suggestions, targetSlots, eventId: null, local: localMode };
+    $('#habit-reminder-title').textContent = `${routine.name} · 出门清单`;
+    $('#habit-reminder-context').textContent = sourceText ? `识别到“${sourceText}”，以下位置来自盒端库存记忆。` : '以下位置来自盒端库存记忆。';
+    const items = $('#habit-reminder-items');
+    items.replaceChildren();
+    const labels = {
+      found: entry => `已找到 · ${entry.slot} 号格 · 库存 ${entry.quantity}`,
+      missing: entry => `缺失 · 记忆位置 ${entry.slot} 号格，当前库存为 0`,
+      unregistered_location: () => '未登记位置',
+      ambiguous_location: entry => `需要核对物品/位置 · ${(entry.candidates || []).map((slot, index) => `${slot} 号格${entry.candidate_items?.[index] ? `（${entry.candidate_items[index]}）` : ''}`).join('、')}`
+    };
+    suggestions.forEach(entry => {
+      const row = document.createElement('li'); row.className = 'habit-reminder-item';
+      const label = document.createElement('span'); label.textContent = entry.requested_item;
+      const status = document.createElement('small'); status.textContent = (labels[entry.status] || (() => '位置未知'))(entry);
+      row.dataset.status = entry.status || 'unknown';
+      row.append(label, status); items.append(row);
+    });
+    if (!suggestions.length) {
+      const empty = document.createElement('li'); empty.className = 'habit-empty';
+      empty.textContent = '这个场景还没有物品清单，请在“我的习惯与出行场景”中添加。'; items.append(empty);
+    }
+    const open = $('#habit-open-scene');
+    open.disabled = targetSlots.length === 0 || (!localMode && !planId);
+    open.textContent = targetSlots.length ? '确认打开清单对应柜门' : '没有可打开的已找到物品';
+    open.onclick = confirmHabitSceneOpen;
+    $('#habit-door-results').replaceChildren();
+    $('#habit-door-results').classList.add('hidden');
     const dialog = $('#habit-reminder');
     if (typeof dialog.showModal === 'function' && !dialog.open) dialog.showModal();
   }
-  function handleHabitUtterance(text) {
-    const wakeName = normalizeHabitText(habitData.wakeName);
-    const normalized = normalizeHabitText(text);
-    const wakePhrase = wakeName ? `小${wakeName}` : '';
-    const woke = Boolean(wakePhrase && normalized.includes(wakePhrase));
-    let routine = findHabitRoutine(text);
-    if (!routine && woke) {
-      routine = [...habitData.routines].sort((a, b) => Number(b.useCount || 0) - Number(a.useCount || 0))[0] || null;
+  function renderHabitDoorResults(doors, simulated = false) {
+    const list = $('#habit-door-results');
+    list.replaceChildren();
+    const statuses = { opened: '门磁确认已打开', already_open: '门原本已打开', blocked: '受任务锁定，未执行开门', mismatch: '门磁反馈与目标不一致', unknown: '实际状态未知' };
+    doors.forEach(door => {
+      const row = document.createElement('li'); row.className = 'habit-door-result';
+      const title = document.createElement('strong'); title.textContent = `${door.slot} 号格`;
+      const detail = document.createElement('small');
+      const actual = door.open === true ? '实际：打开' : door.open === false ? '实际：关闭' : '实际：未知';
+      detail.textContent = `${statuses[door.status] || '状态未知'} · ${actual}${door.message ? ` · ${door.message}` : ''}`;
+      row.append(title, detail); list.append(row);
+    });
+    if (simulated) {
+      const note = document.createElement('li'); note.className = 'habit-door-result simulated-note';
+      note.textContent = '本机浏览器模拟结果，不是实体柜门反馈。'; list.append(note);
     }
-    if (!routine) return false;
-    const cleanSource = String(text).trim();
-    recommendHabitRoutine(routine, cleanSource || (woke ? '唤醒词' : text));
+    list.classList.remove('hidden');
+  }
+  async function confirmHabitSceneOpen() {
+    const scene = activeHabitScene;
+    const button = $('#habit-open-scene');
+    if (!scene || !scene.targetSlots.length || button.disabled) return;
+    button.disabled = true;
+    button.textContent = '正在逐格核验门状态…';
+    const eventId = scene.eventId || `scene-${crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
+    scene.eventId = eventId;
+    try {
+      let result;
+      if (scene.local) {
+        const doors = [];
+        for (const slot of scene.targetSlots) {
+          const locker = state.lockers[slot - 1];
+          const activeTask = (state.tasks || []).slice().reverse().find(task => Number(task.slot) === slot && task.status !== 'finished');
+          if (activeTask && !taskReady(activeTask)) {
+            doors.push({ slot, open: locker.doorOpen, status: 'blocked', message: '该格仍处于任务锁定。' });
+          } else {
+            locker.doorOpen = true; state.actionCount += 1;
+            doors.push({ slot, open: true, status: 'opened', message: '本机模拟门已打开。' });
+          }
+        }
+        persist(); render(); result = { doors, message: '本机模拟场景已完成。' };
+        renderHabitDoorResults(doors, true);
+      } else {
+        result = await api('/api/habits/open', { plan_id: scene.planId, confirmed_by_user: true, event_id: eventId });
+        if (result.state) { state = normalizeState(result.state); render(); }
+        renderHabitDoorResults(result.doors || [], result.hardware_mode === 'sim');
+      }
+      showFeedback('query', '出门模式执行结果', result.message || '已返回每格柜门的实际状态。');
+      addLog(`出门场景逐格结果：${(result.doors || []).map(door => `${door.slot}号格 ${door.status}`).join('；')}`, 'open');
+      button.textContent = result.recovery_required ? '请先查询柜门状态' : '场景清单已执行';
+      button.disabled = true;
+    } catch (error) {
+      const stale = error.status === 400 || error.status === 409;
+      button.textContent = stale ? '请重新识别场景' : '重试同一确认请求';
+      button.disabled = stale;
+      showFeedback('error', '出门场景未完成', `${error.message}；未确认的柜门状态按未知处理。`);
+    }
+  }
+  async function handleHabitUtterance(text) {
+    if (localMode) {
+      if (suppressedHabitUtterance(text)) return false;
+      const routine = findHabitRoutine(text);
+      if (!routine) return false;
+      recommendHabitRoutine(routine, String(text).trim(), true);
+      return true;
+    }
+    const response = await fetch('/api/habits/match', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }), cache: 'no-store' });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.message || data.error || `场景识别失败（${response.status}）`);
+    if (data.intent !== 'habit_reminder' || !data.routine) return false;
+    if (data.state) { state = normalizeState(data.state); render(); }
+    recommendHabitRoutine(data.routine, String(text).trim(), false, data.suggestions, data.plan_id);
     return true;
   }
   function setHabitListening(enabled) {
@@ -185,7 +351,7 @@
     const button = $('#habit-listen-button');
     button.textContent = enabled ? '停止唤醒监听' : '启动唤醒监听';
     button.classList.toggle('recording', enabled);
-    $('#habit-listen-status').textContent = enabled ? '正在本机浏览器监听中文语音' : '未启动监听';
+    $('#habit-listen-status').textContent = enabled ? '正在使用浏览器语音识别；离线能力取决于浏览器' : '未启动监听';
   }
   function toggleHabitListening() {
     if (habitListening) {
@@ -209,7 +375,8 @@
       if (!text) return;
       els.recentDictation.textContent = text;
       els.mediaStatus.textContent = `听到：${text}`;
-      if (handleHabitUtterance(text)) addLog(`场景提醒：${text}`, 'inventory');
+      void handleHabitUtterance(text).then(matched => { if (matched) addLog(`场景提醒：${text}`, 'inventory'); })
+        .catch(error => { $('#habit-listen-status').textContent = `场景识别失败：${error.message}`; });
     };
     habitRecognition.onerror = event => {
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
@@ -620,6 +787,7 @@
     if (!response.ok) {
       const error = new Error(data.message || data.error || `请求失败（${response.status}）`);
       error.payload = data;
+      error.status = response.status;
       throw error;
     }
     return data;
@@ -639,6 +807,15 @@
       render();
       showFeedback('error', type === 'blocked' ? '开门申请被拦截' : '需要明确操作', responseText || '本次没有执行柜门动作。');
       addLog(`未执行：${responseText || command}`, 'query');
+      return;
+    }
+    if (type === 'habit_reminder' && d.routine) {
+      if (d.state) state = normalizeState(d.state);
+      state.hardware = d.state || state.hardware;
+      render();
+      recommendHabitRoutine(d.routine, command, false, d.suggestions, d.plan_id);
+      showFeedback('query', '出行清单提醒', responseText || '已根据盒子本地记忆列出常用物品。');
+      addLog(`场景提醒：${command}`, 'inventory');
       return;
     }
     if (d.state) state = normalizeState(d.state);
@@ -681,6 +858,7 @@
     els.execute.disabled = true;
     try {
       if (localMode) { const data = localCommand(command); classify(data, command); setConnection(true); }
+      else if (await handleHabitUtterance(command)) { els.recentCommand.textContent = command; setConnection(true); }
       else { const data = await api('/api/command', { text: command }); classify(data, command); setConnection(true); }
     } catch (err) {
       if (err.payload?.state) { state = normalizeState(err.payload.state); state.hardware = err.payload.state; setConnection(true); }
@@ -813,8 +991,12 @@
         els.record.querySelector('span:last-child').textContent = '开始录音';
         els.input.value = data.text || '';
         els.recentDictation.textContent = data.text || '没有听清';
-        els.mediaStatus.textContent = data.text ? '听写完成，请核对文字' : '没有听清，请重录';
-        if (data.text && handleHabitUtterance(data.text)) addLog(`场景提醒：${data.text}`, 'inventory');
+        els.mediaStatus.textContent = data.text ? '本地听写完成，正在由盒端离线规则处理' : '没有听清，请重录';
+        if (data.text) {
+          els.recentCommand.textContent = data.text;
+          const result = await api('/api/voice/command', { text: data.text });
+          classify(result, data.text); setConnection(true);
+        }
       }
     } catch (err) {
       recording = false;
@@ -851,10 +1033,25 @@
   }
   els.record.addEventListener('click', toggleRecording);
   $('#habit-wake-name').value = habitData.wakeName;
+  const habitStorageBadge = document.querySelector('#habit-storage-badge');
+  if (habitStorageBadge && localMode) habitStorageBadge.textContent = '本机浏览器预览，不同步到盒端';
   $('#habit-wake-name').addEventListener('input', event => { habitData.wakeName = event.currentTarget.value.trim(); saveHabitData(); });
   $('#habit-listen-button').addEventListener('click', toggleHabitListening);
   $('#habit-form').addEventListener('submit', saveHabitRoutine);
-  $('#habit-example').addEventListener('click', () => { $('#habit-routine-name').value = '开车去公司'; $('#habit-triggers').value = '开车去公司，我要去公司'; $('#habit-items').value = '车钥匙，公司卡'; $('#habit-routine-name').focus(); });
+  $('#habit-example').addEventListener('click', () => { $('#habit-routine-name').value = '出门'; $('#habit-triggers').value = '我要出门，出门，准备出门'; $('#habit-items').value = '钥匙，钱包'; $('#habit-routine-name').focus(); });
+  $('#home-outing-button').addEventListener('click', async () => {
+    const button = $('#home-outing-button'); button.disabled = true;
+    try {
+      const matched = await handleHabitUtterance('我要出门');
+      if (!matched) {
+        $('#settings').open = true;
+        document.querySelector('.mobile-nav a[href="#settings"]')?.click();
+        showFeedback('query', '先设置出门清单', '添加常带物品和触发说法，保存后就能从首页使用出门模式。');
+        $('#habit-form').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    } catch (error) { showFeedback('error', '出门清单读取失败', error.message); }
+    finally { button.disabled = false; }
+  });
   $('#habit-cancel-edit').addEventListener('click', cancelHabitEdit);
   $('#habit-reminder').addEventListener('click', event => { if (event.target === event.currentTarget) event.currentTarget.close(); });
   $('#face-capture-enabled').addEventListener('change', setFaceCaptureEnabled);
@@ -863,6 +1060,8 @@
   refreshFaceRecords();
   setInterval(refreshFaceRecords, 10000);
   renderHabitRoutines();
+  window.addEventListener('online', () => { void syncHabitOutbox(); });
+  void initializeHabitSync();
   els.vision.addEventListener('click', identifyVision);
   els.form.addEventListener('submit', async event => {
     event.preventDefault(); const command = els.input.value.trim(); if (!command) return;
@@ -870,6 +1069,7 @@
     els.execute.disabled = true; els.execute.innerHTML = '<span>处理中…</span>';
     try {
       if (localMode) { const result = localCommand(command); classify(result, command); setConnection(true); }
+      else if (await handleHabitUtterance(command)) { els.recentCommand.textContent = command; setConnection(true); }
       else { const data = await api('/api/command', { text: command }); classify(data, command); setConnection(true); }
     } catch (err) {
       if (err.payload?.state) { state = normalizeState(err.payload.state); state.hardware = err.payload.state; setConnection(true); }
@@ -936,9 +1136,15 @@
     } catch (err) { showFeedback('error', '库存确认失败', err.message); }
   }
   function localCommand(command) {
-    const text = command.toLowerCase(); const nRaw = (command.match(/([1-4一二三四])\s*号/u) || [])[1]; const id = nRaw ? ({一:1,二:2,三:3,四:4}[nRaw] || Number(nRaw)) : null;
+    const text = command.toLowerCase();
+    const slots = [...command.matchAll(/([1-4一二三四])\s*号/gu)].map(match => ({ 一:1, 二:2, 三:3, 四:4 }[match[1]] || Number(match[1]))).filter(Number.isInteger);
+    const uniqueSlots = [...new Set(slots)]; const id = uniqueSlots[0] || null;
+    const mentionsAction = /打开|开门|开启|解锁|关闭|关门|关上|关好/u.test(text);
+    const negative = /不要|先不要|别|先别|不想|不希望|并不想|不需要|不打算|不许|不得|禁止|如果|假如|假设/u.test(text);
     const asksQuestion = /吗|是否|开着|关着|开没开|状态|看看|查一下|可以吗|能不能/u.test(text) || /[？?]$/u.test(text);
-    if (asksQuestion && /打开|开门|开启|关闭|关门|关上|关好/u.test(text)) return { intent: 'clarify', message: '这是在询问还是要求执行开关门？请说明清楚；本次没有触发门动作。' };
+    if (mentionsAction && uniqueSlots.length > 1) return { intent: 'clarify', message: '这句话提到了多个柜门，请只指定一个柜门后再操作；本次没有触发门动作。' };
+    if (mentionsAction && negative) return { intent: 'clarify', message: '这句话包含否定或假设条件，请明确说明是否现在执行门动作；本次没有触发门动作。' };
+    if (asksQuestion && mentionsAction) return { intent: 'clarify', message: '这是在询问还是要求执行开关门？请说明清楚；本次没有触发门动作。' };
     if (/打开|开门|开启|解锁/u.test(text) && id) {
       const activeTask = (state.tasks || []).slice().reverse().find(task => Number(task.slot) === id && task.status !== 'finished');
       if (activeTask && !taskReady(activeTask)) return { intent: 'blocked', lockerId: id, message: `“${activeTask.name || '专注任务'}”尚未等待结束并标记完成；本地模拟没有执行开门。` };

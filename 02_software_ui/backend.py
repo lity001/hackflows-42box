@@ -27,11 +27,13 @@ from vision import vision
 from protocol import ACK, CONTROL, KEEP, QUERY, STATUS, build_frame, validate_reply
 from pineacam_api import PineaChatCompletions, PineaModelConfig
 from face_memory import FaceMemory
+from habit_memory import HabitConflictError, HabitMemory
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
 DATA_DIR = Path(os.getenv("LOCKER_DATA_DIR", str(ROOT / "data"))).expanduser()
 STATE_FILE = DATA_DIR / "locker_state.json"
+HABIT_MEMORY_FILE = DATA_DIR / "habit_memory.json"
 PINEACAM_MEMORY_FILE = Path(os.getenv("PINEACAM_MEMORY_FILE", str(DATA_DIR / "locker_memory.json"))).expanduser()
 HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "8000"))
@@ -261,14 +263,15 @@ class LockerApp:
         self.lock = threading.RLock()
         self.doors: dict[int, bool | None] = {slot: False for slot in range(1, 5)}
         self.slots: dict[int, dict[str, Any]] = {
-            1: {"item": "", "tracked_item": "", "quantity": 0, "category": "", "desc": "", "updated_at": "", "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
-            2: {"item": "", "tracked_item": "", "quantity": 0, "category": "", "desc": "", "updated_at": "", "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
-            3: {"item": "钥匙", "tracked_item": "钥匙", "quantity": 1, "category": "日用", "desc": "", "updated_at": "", "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
-            4: {"item": "", "tracked_item": "", "quantity": 0, "category": "", "desc": "", "updated_at": "", "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
+            1: {"item": "", "tracked_item": "", "quantity": 0, "category": "", "desc": "", "updated_at": "", "item_revision": 0, "reminders_revision": 0, "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
+            2: {"item": "", "tracked_item": "", "quantity": 0, "category": "", "desc": "", "updated_at": "", "item_revision": 0, "reminders_revision": 0, "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
+            3: {"item": "钥匙", "tracked_item": "钥匙", "quantity": 1, "category": "日用", "desc": "", "updated_at": "", "item_revision": 0, "reminders_revision": 0, "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
+            4: {"item": "", "tracked_item": "", "quantity": 0, "category": "", "desc": "", "updated_at": "", "item_revision": 0, "reminders_revision": 0, "low_stock_threshold": 0, "expiry_date": "", "expiry_alert_days": 7},
         }
         self.action_count = 0
         self.history: list[dict[str, Any]] = []
         self.agent_request_receipts: dict[str, dict[str, Any]] = {}
+        self.habit_open_plans: dict[str, dict[str, Any]] = {}
         self.tasks: list[dict[str, Any]] = []
         self.door_expected: dict[int, bool | None] = {slot: None for slot in range(1, 5)}
         self.door_open_since: dict[int, str | None] = {slot: None for slot in range(1, 5)}
@@ -366,6 +369,8 @@ class LockerApp:
                         "category": str(saved_slot.get("category", "")),
                         "desc": str(saved_slot.get("desc", "")),
                         "updated_at": str(saved_slot.get("updated_at", "")),
+                        "item_revision": max(0, int(saved_slot.get("item_revision", 0))),
+                        "reminders_revision": max(0, int(saved_slot.get("reminders_revision", 0))),
                         "low_stock_threshold": max(0, int(saved_slot.get("low_stock_threshold", 0))),
                         "expiry_date": str(saved_slot.get("expiry_date", "")),
                         "expiry_alert_days": max(0, int(saved_slot.get("expiry_alert_days", 7))),
@@ -406,7 +411,7 @@ class LockerApp:
 
     def _persist_state(self) -> None:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        STATE_FILE.write_text(json.dumps({
+        state_payload = json.dumps({
             "doors": {str(k): {"open": v} for k, v in self.doors.items()},
             "door_expected": {str(k): v for k, v in self.door_expected.items()},
             "door_open_since": {str(k): v for k, v in self.door_open_since.items()},
@@ -416,7 +421,10 @@ class LockerApp:
             "history": self.history[-2000:],
             "agent_request_receipts": self.agent_request_receipts,
             "tasks": self.tasks[-100:],
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        }, ensure_ascii=False, indent=2)
+        state_tmp = STATE_FILE.with_suffix(".tmp")
+        state_tmp.write_text(state_payload, encoding="utf-8")
+        os.replace(state_tmp, STATE_FILE)
         memory = {
             str(slot): {
                 "box_id": slot,
@@ -595,7 +603,10 @@ class LockerApp:
                 rows = [row for row in rows if int(row.get("slot", 0)) == slot]
             return rows[:200]
 
-    def update_slot_item(self, payload: dict[str, Any], *, source: str = "手机管理端") -> dict[str, Any]:
+    def update_slot_item(self, payload: dict[str, Any], *, source: str = "手机管理端",
+                         expected_revision: int | None = None,
+                         agent_event_id: str | None = None,
+                         agent_request_fingerprint: str | None = None) -> dict[str, Any]:
         raw_slot = payload.get("box", payload.get("slot"))
         if type(raw_slot) is not int or raw_slot not in self.slots:
             raise ValueError("格号必须是 1-4 的整数")
@@ -612,15 +623,18 @@ class LockerApp:
         item, category, desc = item.strip(), category.strip(), desc.strip()
         with self.lock:
             current = self.slots[slot]
+            if expected_revision is not None and int(current.get("item_revision", 0)) != expected_revision:
+                raise ValueError(f"revision_conflict:item:{int(current.get('item_revision', 0))}")
             quantity = int(current.get("quantity", 0))
             previous_item = str(current.get("item", ""))
             if quantity > 0 and item != previous_item:
                 raise ValueError(f"{slot}号格仍有{quantity}件{previous_item}，请先按存取流程清空后再更换物品名称")
             current["item"] = item
-            current["tracked_item"] = item or str(current.get("tracked_item", ""))
+            current["tracked_item"] = item
             current["category"] = category
             current["desc"] = desc
             current["updated_at"] = self._timestamp()
+            current["item_revision"] = int(current.get("item_revision", 0)) + 1
             message = f"已更新{slot}号格物品资料。"
             event = {
                 "id": uuid.uuid4().hex, "operation": "item_update", "slot": slot,
@@ -630,14 +644,27 @@ class LockerApp:
             self.history.append(event)
             self.history = self.history[-2000:]
             self.log("inventory_metadata", message, slot=slot, item=item or previous_item)
+            if agent_event_id and agent_request_fingerprint:
+                self.agent_request_receipts[agent_event_id] = {
+                    "fingerprint": agent_request_fingerprint,
+                    "response": {"ok": True, "event_id": agent_event_id,
+                                 "revision": current["item_revision"], "message": message},
+                    "recorded_at": self._timestamp(),
+                }
+                self.agent_request_receipts = dict(list(self.agent_request_receipts.items())[-2000:])
             self._persist_state()
             return {"message": message, "event": dict(event), "state": self.state()}
 
-    def set_inventory_reminders(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def set_inventory_reminders(self, payload: dict[str, Any], *, expected_revision: int | None = None,
+                                agent_event_id: str | None = None,
+                                agent_request_fingerprint: str | None = None) -> dict[str, Any]:
         with self.lock:
             slot = int(payload.get("slot", 0))
             if slot not in self.slots:
                 raise ValueError("格号必须是 1-4")
+            current = self.slots[slot]
+            if expected_revision is not None and int(current.get("reminders_revision", 0)) != expected_revision:
+                raise ValueError(f"revision_conflict:reminders:{int(current.get('reminders_revision', 0))}")
             try:
                 threshold = int(payload.get("low_stock_threshold", 0))
                 days = int(payload.get("expiry_alert_days", 7))
@@ -651,13 +678,23 @@ class LockerApp:
                     date.fromisoformat(expiry)
                 except ValueError:
                     raise ValueError("有效期请使用 YYYY-MM-DD 日期")
-            self.slots[slot]["low_stock_threshold"] = threshold
-            if self.slots[slot].get("item"):
-                self.slots[slot]["tracked_item"] = self.slots[slot]["item"]
-            self.slots[slot]["expiry_alert_days"] = days
-            self.slots[slot]["expiry_date"] = expiry
+            current["low_stock_threshold"] = threshold
+            if current.get("item"):
+                current["tracked_item"] = current["item"]
+            current["expiry_alert_days"] = days
+            current["expiry_date"] = expiry
+            current["reminders_revision"] = int(current.get("reminders_revision", 0)) + 1
+            if agent_event_id and agent_request_fingerprint:
+                self.agent_request_receipts[agent_event_id] = {
+                    "fingerprint": agent_request_fingerprint,
+                    "response": {"ok": True, "event_id": agent_event_id,
+                                 "revision": current["reminders_revision"]},
+                    "recorded_at": self._timestamp(),
+                }
+                self.agent_request_receipts = dict(list(self.agent_request_receipts.items())[-2000:])
             self._persist_state()
-            return {"state": self.state(), "message": f"已保存{slot}号格的库存与有效期提醒。"}
+            return {"state": self.state(), "revision": current["reminders_revision"],
+                    "message": f"已保存{slot}号格的库存与有效期提醒。"}
 
     def create_task(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
@@ -728,13 +765,18 @@ class LockerApp:
         self.logs = self.logs[-100:]
 
     @staticmethod
-    def get_slot(text: str) -> int | None:
-        match = re.search(r"([1-4])\s*号|([一二三四])\s*号", text)
-        if not match:
-            return None
-        if match.group(1):
-            return int(match.group(1))
-        return {"一": 1, "二": 2, "三": 3, "四": 4}[match.group(2)]
+    def get_slots(text: str) -> list[int]:
+        slots: list[int] = []
+        for match in re.finditer(r"([1-4])\s*号|([一二三四])\s*号", text):
+            slot = int(match.group(1)) if match.group(1) else {"一": 1, "二": 2, "三": 3, "四": 4}[match.group(2)]
+            if slot not in slots:
+                slots.append(slot)
+        return slots
+
+    @classmethod
+    def get_slot(cls, text: str) -> int | None:
+        slots = cls.get_slots(text)
+        return slots[0] if slots else None
 
     def find_item_slot(self, text: str) -> tuple[int | None, str | None]:
         for slot, data in self.slots.items():
@@ -752,7 +794,8 @@ class LockerApp:
 
     def interpret(self, text: str, *, offline_only: bool = False) -> dict[str, Any]:
         text = text.strip()
-        explicit_slot = self.get_slot(text)
+        explicit_slots = self.get_slots(text)
+        explicit_slot = explicit_slots[0] if explicit_slots else None
         item_slot, item = self.find_item_slot(text)
         slot = explicit_slot or item_slot
         query_words = ("吗", "是否", "开着", "关着", "开没开", "状态", "看看", "查一下", "有没有关", "有没有开")
@@ -762,10 +805,15 @@ class LockerApp:
         take_words = ("取出", "拿出", "拿走", "给我", "取一下")
         door_request = any(word in text for word in ("门", "柜门", "开着", "关着", "开门", "关门", "打开", "关闭", "柜门状态"))
         action_words = (*open_words, *close_words)
-        negative_or_conditional = ("不要", "先不要", "别", "先别", "不许", "不得", "禁止", "如果", "假如", "假设")
-        if (door_request and any(word in text for word in action_words)
-                and any(marker in text for marker in negative_or_conditional)):
-            return {"intent": "clarify", "reply": "这句话包含否定或假设条件，请明确说明是否现在执行门动作；本次没有控制柜门。"}
+        negative_or_conditional = (
+            "不要", "先不要", "别", "先别", "不想", "不希望", "并不想", "不需要",
+            "不打算", "不许", "不得", "禁止", "如果", "假如", "假设",
+        )
+        if door_request and any(word in text for word in action_words):
+            if len(explicit_slots) > 1:
+                return {"intent": "clarify", "reply": "这句话提到了多个柜门，请只指定一个柜门后再操作；本次没有控制柜门。"}
+            if any(marker in text for marker in negative_or_conditional):
+                return {"intent": "clarify", "reply": "这句话包含否定或假设条件，请明确说明是否现在执行门动作；本次没有控制柜门。"}
         if self.semantic_model and door_request and not offline_only:
             is_query = any(word in text for word in ("吗", "是否", "开着", "关着", "开了吗", "关了吗", "状态", "看看", "查一下", "有没有关", "有没有开", "开没开")) or text.endswith(("？", "?"))
             mentions_open = any(word in text for word in ("打开", "开门", "开启", "解锁"))
@@ -820,7 +868,240 @@ class LockerApp:
                 return item
         return ""
 
-    def command(self, text: str, *, offline_only: bool = False) -> dict[str, Any]:
+    @staticmethod
+    def _normalize_habit_item(value: Any) -> str:
+        return re.sub(r"[\s，,。.!！?？、：:·_\-]", "", str(value).casefold())
+
+    def resolve_habit_items(self, requested_items: list[str]) -> list[dict[str, Any]]:
+        """Resolve each scene item against remembered locations without changing inventory."""
+        resolved: list[dict[str, Any]] = []
+        with self.lock:
+            catalog = []
+            for slot, slot_data in self.slots.items():
+                name = str(slot_data.get("tracked_item") or slot_data.get("item") or "").strip()
+                normalized = self._normalize_habit_item(name)
+                if not normalized:
+                    continue
+                catalog.append({
+                    "slot": slot,
+                    "item": name,
+                    "normalized": normalized,
+                    "quantity": max(0, int(slot_data.get("quantity", 0))),
+                })
+            for requested_item in requested_items:
+                target = self._normalize_habit_item(requested_item)
+                exact = [entry for entry in catalog if target and entry["normalized"] == target]
+                candidates = exact or [entry for entry in catalog if target and (
+                    target in entry["normalized"] or entry["normalized"] in target
+                )]
+                if not candidates:
+                    resolved.append({"requested_item": requested_item, "status": "unregistered_location",
+                                     "available": False, "slot": None, "candidates": []})
+                    continue
+                candidate_slots = sorted({entry["slot"] for entry in candidates})
+                # Substring similarity is only a hint, never enough to decide an
+                # item identity (for example, “钥匙” vs. “车钥匙”).
+                if not exact or len(candidate_slots) > 1:
+                    resolved.append({"requested_item": requested_item, "status": "ambiguous_location",
+                                     "available": False, "slot": None, "candidates": candidate_slots,
+                                     "candidate_items": [entry["item"] for entry in candidates],
+                                     "message": "物品名称不完全一致或多个柜格都匹配，需要先明确物品和位置。"})
+                    continue
+                entry = candidates[0]
+                available = entry["quantity"] > 0
+                resolved.append({
+                    "requested_item": requested_item,
+                    "status": "found" if available else "missing",
+                    "available": available,
+                    "item": entry["item"],
+                    "slot": entry["slot"],
+                    "quantity": entry["quantity"],
+                    "candidates": [entry["slot"]],
+                })
+        return resolved
+
+    def _habit_inventory_snapshot(self) -> dict[str, dict[str, Any]]:
+        return {
+            str(slot): {
+                "item": str(data.get("item", "")),
+                "tracked_item": str(data.get("tracked_item", "")),
+                "quantity": max(0, int(data.get("quantity", 0))),
+                "item_revision": int(data.get("item_revision", 0)),
+            }
+            for slot, data in self.slots.items()
+        }
+
+    def _create_habit_open_plan(self, routine: dict[str, Any], suggestions: list[dict[str, Any]],
+                                habit_revision: int) -> str | None:
+        target_slots = sorted({int(row["slot"]) for row in suggestions
+                               if row.get("status") == "found" and row.get("slot") in self.slots})
+        if not target_slots:
+            return None
+        now = time.time()
+        self.habit_open_plans = {
+            key: value for key, value in self.habit_open_plans.items()
+            if now - float(value.get("created_at", 0)) <= 300 and not value.get("consumed")
+        }
+        plan_id = uuid.uuid4().hex
+        self.habit_open_plans[plan_id] = {
+            "routine_id": routine["id"], "routine": json.loads(json.dumps(routine, ensure_ascii=False)),
+            "habit_revision": habit_revision,
+            "inventory_snapshot": self._habit_inventory_snapshot(),
+            "suggestions": json.loads(json.dumps(suggestions, ensure_ascii=False)),
+            "target_slots": target_slots, "created_at": now, "consumed": False,
+        }
+        return plan_id
+
+    def open_habit_scene(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Open only uniquely resolved scene slots after an explicit user confirmation."""
+        if payload.get("confirmed_by_user") is not True:
+            raise ValueError("必须由用户点击“确认打开清单对应柜门”后才能执行")
+        event_id = payload.get("event_id")
+        plan_id = payload.get("plan_id")
+        if not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", event_id):
+            raise ValueError("event_id 必须为 1-128 位字母、数字或 . _ : -")
+        if not isinstance(plan_id, str) or not re.fullmatch(r"[a-f0-9]{32}", plan_id):
+            raise ValueError("plan_id 无效；请重新说一次场景，刷新清单")
+        fingerprint = hashlib.sha256(json.dumps({
+            "operation": "habit_scene_open", "plan_id": plan_id,
+            "confirmed_by_user": True,
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+        with self.lock, habit_memory.lock:
+            receipt = self.agent_request_receipts.get(event_id)
+            if receipt:
+                if not hmac.compare_digest(str(receipt.get("fingerprint", "")), fingerprint):
+                    raise ValueError("event_id 已用于不同内容")
+                response = dict(receipt.get("response", {}))
+                response["duplicate"] = True
+                response["state"] = self.state()
+                if not response.get("completed", False):
+                    response["recovery_required"] = True
+                    response["message"] = "上次开门结果未完整保存；为避免重复动作，请先查询相关柜门状态。"
+                return response
+
+            plan = self.habit_open_plans.get(plan_id)
+            if not plan or time.time() - float(plan.get("created_at", 0)) > 300:
+                self.habit_open_plans.pop(plan_id, None)
+                raise ValueError("确认已过期；请重新说一次场景，刷新清单后再确认")
+            if plan.get("consumed"):
+                raise ValueError("此清单确认已使用；请重新说一次场景后再操作")
+            snapshot = habit_memory.get()
+            if snapshot["revision"] != int(plan.get("habit_revision", -1)):
+                raise ValueError("场景清单已被修改；请重新识别场景后再确认")
+            if self._habit_inventory_snapshot() != plan.get("inventory_snapshot"):
+                raise ValueError("物品库存或位置已变化；请重新识别场景，避免按旧清单开门")
+            routine = plan["routine"]
+            suggestions = plan["suggestions"]
+            target_slots = list(plan["target_slots"])
+            if not target_slots:
+                raise ValueError("清单没有唯一匹配且库存充足的物品；没有执行开门")
+
+            response: dict[str, Any] = {
+                "ok": True, "event_id": event_id, "routine": routine,
+                "suggestions": suggestions, "doors": [], "completed": False,
+                "hardware_mode": "serial" if isinstance(self.hardware, SerialHardwareAdapter) else "sim",
+                "message": "正在按用户确认逐格处理清单中的柜门。",
+            }
+            plan["consumed"] = True
+            self.agent_request_receipts[event_id] = {
+                "fingerprint": fingerprint, "response": dict(response),
+                "recorded_at": self._timestamp(), "operation": "habit_scene_open",
+            }
+            self.agent_request_receipts = dict(list(self.agent_request_receipts.items())[-2000:])
+            self._persist_state()
+
+            for slot in target_slots:
+                door_result: dict[str, Any] = {"slot": slot, "open": None, "status": "unknown",
+                                               "message": "门状态未知"}
+                blocked = self._open_block_reason(slot)
+                try:
+                    queried = self.hardware.query_door(slot)
+                    actual = queried.get("open")
+                    if type(actual) is not bool:
+                        raise RuntimeError("没有收到有效门磁状态，门状态未知")
+                    self._observe_door(slot, actual)
+                    if blocked:
+                        door_result.update({"open": actual, "status": "blocked",
+                                            "message": blocked, "hardware": queried})
+                    elif actual:
+                        door_result.update({"open": True, "status": "already_open",
+                                            "message": f"{slot}号门已经打开，无需重复发送开门指令。",
+                                            "hardware": queried})
+                    else:
+                        opened = self.command(f"打开{slot}号门", offline_only=True, match_habits=False)
+                        hardware = opened.get("hardware", {})
+                        door_open = hardware.get("open")
+                        if type(door_open) is not bool:
+                            raise RuntimeError("没有收到有效门磁状态，门状态未知")
+                        confirmed = hardware.get("confirmed", True) is True and door_open is True
+                        door_result.update({
+                            "open": door_open,
+                            "status": "opened" if confirmed else "mismatch",
+                            "message": opened.get("reply", f"{slot}号门状态{'已确认打开' if confirmed else '未能确认'}。"),
+                            "hardware": hardware,
+                        })
+                except Exception as exc:
+                    self.doors[slot] = None
+                    door_result.update({"open": None, "status": "unknown",
+                                        "message": f"{slot}号门操作或门磁查询失败，实际状态未知：{exc}"})
+                    self._persist_state()
+                response["doors"].append(door_result)
+                self.agent_request_receipts[event_id]["response"] = dict(response)
+                self.agent_request_receipts[event_id]["recorded_at"] = self._timestamp()
+                self._persist_state()
+
+            response["completed"] = True
+            opened_slots = [str(row["slot"]) for row in response["doors"]
+                            if row["status"] in {"opened", "already_open"}]
+            other_count = len(response["doors"]) - len(opened_slots)
+            summary = f"已核验{len(response['doors'])}个柜格；门磁确认打开：{'、'.join(opened_slots) + '号' if opened_slots else '无'}。"
+            if other_count:
+                summary += f"另有{other_count}个柜格受阻、状态不符或未知，请查看逐格结果。"
+            response["message"] = summary + "开门不会减少库存；请在物品实际取出后再点击“确认取出”。"
+            response["state"] = self.state()
+            self.agent_request_receipts[event_id]["response"] = dict(response)
+            self.agent_request_receipts[event_id]["recorded_at"] = self._timestamp()
+            self._persist_state()
+            return response
+
+    def match_habit_scene(self, text: str) -> dict[str, Any] | None:
+        routine = habit_memory.match(text)
+        if not routine:
+            return None
+        with self.lock:
+            habit_snapshot = habit_memory.get()
+            current_routine = next((row for row in habit_snapshot["habits"].get("routines", [])
+                                    if row.get("id") == routine.get("id")), None)
+            if current_routine is None:
+                return {"intent": "clarify", "reply": "这个场景刚被删除，请重新说清要带哪些物品。",
+                        "text": text, "state": self.state(), "door_actions_allowed": False}
+            routine = current_routine
+            suggestions = self.resolve_habit_items(routine.get("items", []))
+            plan_id = self._create_habit_open_plan(routine, suggestions, habit_snapshot["revision"])
+            found = [entry for entry in suggestions if entry.get("status") == "found"]
+            missing = [entry for entry in suggestions if entry.get("status") == "missing"]
+            unregistered = [entry for entry in suggestions if entry.get("status") == "unregistered_location"]
+            ambiguous = [entry for entry in suggestions if entry.get("status") == "ambiguous_location"]
+            summary = "；".join(
+                f"{entry['requested_item']}在{entry['slot']}号格（库存{entry['quantity']}）" if entry.get("status") == "found"
+                else f"{entry['requested_item']}缺失（记忆位置{entry['slot']}号格）" if entry.get("status") == "missing"
+                else f"{entry['requested_item']}位置不明确（候选{entry.get('candidates', [])}）" if entry.get("status") == "ambiguous_location"
+                else f"{entry['requested_item']}未登记位置" for entry in suggestions
+            )
+            reply = f"记得你常用的{routine['name']}清单：{summary}。确认后我才会打开唯一匹配且有库存的柜格。"
+            self.log("habit_match", reply, routine_id=routine.get("id"))
+            return {"intent": "habit_reminder", "routine": routine, "suggestions": suggestions,
+                    "habit_revision": habit_snapshot["revision"], "plan_id": plan_id,
+                    "door_actions_allowed": False, "reply": reply, "text": text, "state": self.state(),
+                    "summary": {"found": len(found), "missing": len(missing),
+                                "unregistered_location": len(unregistered), "ambiguous": len(ambiguous)}}
+
+    def command(self, text: str, *, offline_only: bool = False,
+                match_habits: bool = True) -> dict[str, Any]:
+        habit_result = self.match_habit_scene(text) if match_habits else None
+        if habit_result:
+            return habit_result
         with self.lock:
             result = self.interpret(text, offline_only=offline_only)
             intent = result["intent"]
@@ -1056,6 +1337,7 @@ class LockerApp:
                     current["expiry_date"] = ""
                 current["updated_at"] = occurred_at or self._timestamp()
                 message = f"已确认取出{quantity}件{item}，库存已更新。"
+            current["item_revision"] = int(current.get("item_revision", 0)) + 1
             operation_id = uuid.uuid4().hex
             task = self._active_task(slot) if operation == "take" else None
             event = {
@@ -1112,6 +1394,7 @@ class LockerApp:
 
 
 
+habit_memory = HabitMemory(HABIT_MEMORY_FILE)
 app = LockerApp()
 face_memory = FaceMemory(DATA_DIR, vision)
 app.start_door_monitor()
@@ -1136,6 +1419,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/state":
             self._send(200, app.state())
+            return
+        if path == "/api/habits":
+            self._send(200, habit_memory.get())
             return
         if path == "/api/pineacam/status":
             self._send(200, app.pineacam_status())
@@ -1180,10 +1466,24 @@ class Handler(BaseHTTPRequestHandler):
         if path in {"/", "/index.html"}:
             self._serve(FRONTEND / "index.html", "text/html; charset=utf-8")
             return
-        if path.startswith("/") and path.count("/") == 1:
-            target = FRONTEND / path.lstrip("/")
-            if target.exists() and target.is_file():
-                content_type = "text/css; charset=utf-8" if target.suffix == ".css" else "application/javascript; charset=utf-8"
+        if path.startswith("/") and not path.startswith(("/api/", "/agent/")):
+            target = (FRONTEND / path.lstrip("/")).resolve()
+            try:
+                target.relative_to(FRONTEND.resolve())
+            except ValueError:
+                target = None
+            if target is not None and target.is_file():
+                content_types = {
+                    ".css": "text/css; charset=utf-8",
+                    ".js": "application/javascript; charset=utf-8",
+                    ".webmanifest": "application/manifest+json; charset=utf-8",
+                    ".json": "application/json; charset=utf-8",
+                    ".svg": "image/svg+xml",
+                    ".webp": "image/webp",
+                    ".png": "image/png",
+                    ".jpg": "image/jpeg",
+                }
+                content_type = content_types.get(target.suffix.lower(), "application/octet-stream")
                 self._serve(target, content_type)
                 return
         self._send(404, {"error": "没有找到这个地址"})
@@ -1198,9 +1498,44 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             length = int(self.headers.get("Content-Length", "0"))
+            if length < 0 or length > 2 * 1024 * 1024:
+                self._send(413, {"error": "请求体大小超过 2 MiB"})
+                return
             payload = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(payload, dict):
+                raise ValueError("请求内容必须是 JSON 对象")
             if path == "/api/pineacam/config":
                 self._send(200, app.configure_pineacam_api(payload))
+                return
+            if path == "/api/habits/match":
+                text = payload.get("text")
+                if not isinstance(text, str) or not text.strip() or len(text) > 1000:
+                    raise ValueError("text 必须是 1-1000 个字符")
+                matched = app.match_habit_scene(text.strip())
+                if matched:
+                    self._send(200, matched)
+                else:
+                    self._send(200, {"intent": "no_scene", "door_actions_allowed": False,
+                                     "reply": "没有匹配到出行场景；未执行柜门动作。"})
+                return
+            if path == "/api/habits/open":
+                self._send(200, app.open_habit_scene(payload))
+                return
+            if path == "/api/habits":
+                expected_revision = payload.get("expected_revision")
+                if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+                    raise ValueError("expected_revision 必须是非负整数")
+                event_id = payload.get("event_id")
+                if event_id is not None and (not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", event_id)):
+                    raise ValueError("event_id 必须为 1-128 位字母、数字或 . _ : -")
+                try:
+                    result = habit_memory.replace(payload.get("habits", {}),
+                                                  expected_revision=expected_revision, event_id=event_id)
+                except HabitConflictError as exc:
+                    self._send(409, {"ok": False, "error": "revision_conflict", "message": str(exc),
+                                     "current_revision": exc.current_revision, "current": exc.current})
+                    return
+                self._send(200, {"ok": True, **result})
                 return
             if path == "/api/face-recording/config":
                 self._send(200, face_memory.configure(payload.get("enabled", False)))
@@ -1214,11 +1549,11 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._send(200, {"deleted": True, "records": face_memory.list_records()})
                 return
-            if path == "/api/command":
+            if path in {"/api/command", "/api/voice/command"}:
                 text = str(payload.get("text", "")).strip()
                 if not text:
                     raise ValueError("请输入一句话")
-                self._send(200, app.command(text))
+                self._send(200, app.command(text, offline_only=path == "/api/voice/command"))
                 return
             if path == "/api/audio/start":
                 microphone.start()
@@ -1332,6 +1667,9 @@ class AgentInventoryHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         parsed = urlparse(self.path)
+        if parsed.path == "/agent/habits":
+            self._send(200, {"ok": True, **habit_memory.get()})
+            return
         if parsed.path == "/agent/status":
             snapshot = app.state()
             self._send(200, {
@@ -1390,6 +1728,95 @@ class AgentInventoryHandler(BaseHTTPRequestHandler):
             box = int(values[0])
         self._send(200, self._inventory_rows(box))
 
+    @staticmethod
+    def _sync_fingerprint(event_type: str, expected_revision: int, payload: dict[str, Any]) -> str:
+        canonical = json.dumps({"type": event_type, "expected_revision": expected_revision,
+                               "payload": payload}, ensure_ascii=False, sort_keys=True,
+                              separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def _sync_events(self, request_payload: dict[str, Any]) -> None:
+        events = request_payload.get("events")
+        if not isinstance(events, list) or not 1 <= len(events) <= 100:
+            raise ValueError("events 必须是 1-100 项数组")
+        supported = {"habits.replace", "item.update", "reminders.set"}
+        seen: dict[str, str] = {}
+        prepared = []
+        for index, event in enumerate(events):
+            if not isinstance(event, dict):
+                raise ValueError(f"events[{index}] 必须是对象")
+            event_id, event_type = event.get("event_id"), event.get("type")
+            expected_revision, event_payload = event.get("expected_revision"), event.get("payload")
+            if not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", event_id):
+                raise ValueError(f"events[{index}].event_id 格式无效")
+            if event_type not in supported:
+                raise ValueError(f"events[{index}].type 不支持；离线队列仅接受习惯、物品资料和提醒设置")
+            if type(expected_revision) is not int or expected_revision < 0:
+                raise ValueError(f"events[{index}].expected_revision 必须是非负整数")
+            if not isinstance(event_payload, dict):
+                raise ValueError(f"events[{index}].payload 必须是对象")
+            fingerprint = self._sync_fingerprint(event_type, expected_revision, event_payload)
+            if event_id in seen and seen[event_id] != fingerprint:
+                raise ValueError("同一批次内 event_id 不得对应不同内容")
+            seen[event_id] = fingerprint
+            prepared.append((event_id, event_type, expected_revision, event_payload, fingerprint))
+
+        results = []
+        for event_id, event_type, expected_revision, event_payload, fingerprint in prepared:
+            try:
+                with app.lock:
+                    receipt = app.agent_request_receipts.get(event_id)
+                    if receipt:
+                        if not hmac.compare_digest(str(receipt.get("fingerprint", "")), fingerprint):
+                            results.append({"event_id": event_id, "status": "conflict",
+                                            "code": "event_id_reused"})
+                            continue
+                        original = dict(receipt.get("response", {}))
+                        results.append({"event_id": event_id, "status": "duplicate",
+                                        "revision": original.get("revision")})
+                        continue
+                    if event_type == "habits.replace":
+                        result = habit_memory.replace(event_payload.get("habits"),
+                                                      expected_revision=expected_revision, event_id=event_id)
+                        results.append({"event_id": event_id,
+                                        "status": "duplicate" if result.get("duplicate") else "applied",
+                                        "revision": result["revision"]})
+                        continue
+                    box = event_payload.get("box", event_payload.get("slot"))
+                    if type(box) is not int or box not in app.slots:
+                        raise ValueError("box 必须是 1-4 的整数")
+                    version_key = "item_revision" if event_type == "item.update" else "reminders_revision"
+                    current_revision = int(app.slots[box].get(version_key, 0))
+                    if current_revision != expected_revision:
+                        results.append({"event_id": event_id, "status": "conflict",
+                                        "code": "revision_conflict", "current_revision": current_revision})
+                        continue
+                    if event_type == "item.update":
+                        app.update_slot_item({**event_payload, "box": box}, source="手机离线同步",
+                                             expected_revision=expected_revision,
+                                             agent_event_id=event_id,
+                                             agent_request_fingerprint=fingerprint)
+                    else:
+                        reminder_payload = {**event_payload, "slot": box}
+                        app.set_inventory_reminders(reminder_payload, expected_revision=expected_revision,
+                                                    agent_event_id=event_id,
+                                                    agent_request_fingerprint=fingerprint)
+                    results.append({"event_id": event_id, "status": "applied",
+                                    "revision": int(app.slots[box].get(version_key, 0))})
+            except HabitConflictError as exc:
+                results.append({"event_id": event_id, "status": "conflict",
+                                "code": "revision_conflict", "current_revision": exc.current_revision})
+            except ValueError as exc:
+                text = str(exc)
+                if text.startswith("revision_conflict:"):
+                    _, resource, current = text.split(":", 2)
+                    results.append({"event_id": event_id, "status": "conflict",
+                                    "code": "revision_conflict", "resource": resource,
+                                    "current_revision": int(current)})
+                else:
+                    results.append({"event_id": event_id, "status": "rejected", "error": text})
+        self._send(200, {"ok": True, "results": results})
+
     def do_POST(self) -> None:
         if not self._authorized():
             return
@@ -1401,6 +1828,28 @@ class AgentInventoryHandler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(payload, dict):
                 raise ValueError("请求体必须是 JSON 对象")
+            if path == "/agent/habits":
+                event_id = payload.get("event_id")
+                expected_revision = payload.get("expected_revision")
+                if not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", event_id):
+                    raise ValueError("event_id 必须为 1-128 位字母、数字或 . _ : -")
+                if type(expected_revision) is not int or expected_revision < 0:
+                    raise ValueError("expected_revision 必须是非负整数")
+                try:
+                    result = habit_memory.replace(payload.get("habits"),
+                                                  expected_revision=expected_revision, event_id=event_id)
+                except HabitConflictError as exc:
+                    self._send(409, {"ok": False, "error": "revision_conflict", "message": str(exc),
+                                     "current_revision": exc.current_revision, "current": exc.current})
+                    return
+                self._send(200, {"ok": True, "event_id": event_id, **result})
+                return
+            if path == "/agent/sync":
+                self._sync_events(payload)
+                return
+            if path == "/agent/habits/open":
+                self._send(200, app.open_habit_scene(payload))
+                return
             if path == "/agent/command":
                 text = payload.get("text")
                 if not isinstance(text, str) or not text.strip() or len(text) > 1000:
@@ -1410,14 +1859,19 @@ class AgentInventoryHandler(BaseHTTPRequestHandler):
                 except (ValueError, TimeoutError, RuntimeError, OSError) as exc:
                     self._send(502, {"ok": False, "error": str(exc)})
                     return
-                self._send(200, {
+                response = {
                     "ok": True,
                     "intent": result.get("intent", "clarify"),
                     "slot": result.get("slot"),
                     "reply": result.get("reply", "需要进一步确认。"),
                     "hardware_mode": result["state"]["hardware_mode"],
                     "hardware": result.get("hardware"),
-                })
+                }
+                for key in ("routine", "suggestions", "habit_revision", "plan_id", "summary",
+                            "door_actions_allowed"):
+                    if key in result:
+                        response[key] = result[key]
+                self._send(200, response)
                 return
             if path == "/agent/status/read":
                 snapshot = app.state()

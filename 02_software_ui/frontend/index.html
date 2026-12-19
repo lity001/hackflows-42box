@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f4f7f5">
+  <meta name="theme-color" content="#dff6f8">
   <title>松果智能柜 · 管理端</title>
-  <link rel="stylesheet" href="styles.css?v=ui-20261219-r3">
-  <script src="app.js?v=ui-20261219-r3" defer></script>
+  <link rel="stylesheet" href="styles.css?v=ui-20261219-r5">
+  <script src="app.js?v=ui-20261219-r5" defer></script>
 </head>
 <body data-mobile-tab="home">
   <main class="shell">
@@ -31,6 +31,7 @@
         <div><strong>你好，我是松果仔</strong><small>盒子听你说，手机替你记</small></div>
         <span class="mascot-spark" aria-hidden="true">✦</span>
       </div>
+      <button class="mobile-home-link home-action-link" type="button" id="home-outing-button"><span><strong>出门模式</strong><small>检查清单物品，确认后打开对应柜格</small></span><span aria-hidden="true">›</span></button>
       <a class="mobile-home-link" href="#lockers"><span><strong>柜格管理</strong><small>查看物品库存与提醒</small></span><span aria-hidden="true">›</span></a>
       <a class="mobile-home-link" href="#records"><span><strong>最近记录</strong><small>查看存取历史与操作日志</small></span><span aria-hidden="true">›</span></a>
     </section>
@@ -50,8 +51,8 @@
       <div class="recent-grid"><div class="recent-item"><span class="recent-icon mic" aria-hidden="true">◉</span><span><small>最近听写</small><strong id="recent-dictation">暂无语音听写</strong></span></div><div class="recent-item"><span class="recent-icon command" aria-hidden="true">⌘</span><span><small>最近命令</small><strong id="recent-command">暂无命令</strong></span></div></div>
     </section></details>
 
-    <details class="advanced-section" id="settings"><summary><span><strong>习惯与清单</strong><small>浏览器实验功能 · 盒子语音仍是主要入口</small></span><span class="details-chevron" aria-hidden="true">⌄</span></summary><section class="panel habit-panel" aria-labelledby="habit-title">
-      <div class="section-heading compact"><div><p class="eyebrow">PERSONAL ROUTINES</p><h2 id="habit-title">我的习惯与出行场景</h2></div><span class="extension-badge">仅保存在本机浏览器</span></div>
+    <details class="advanced-section" id="settings"><summary><span><strong>出门模式与清单</strong><small>场景保存在盒端 · 盒子语音为主要入口</small></span><span class="details-chevron" aria-hidden="true">⌄</span></summary><section class="panel habit-panel" aria-labelledby="habit-title">
+      <div class="section-heading compact"><div><p class="eyebrow">PERSONAL ROUTINES</p><h2 id="habit-title">我的习惯与出行场景</h2></div><span class="extension-badge" id="habit-storage-badge">清单保存在盒端本地</span></div>
       <p class="extension-copy">设置唤醒名字和常用清单。启动语音监听并授权麦克风后，说“小 + 名字”可弹出常用清单；直接说场景（如“我要开车去公司”）也会匹配。浏览器语音识别可能使用浏览器供应商的语音服务；开门仍需点击确认。</p>
       <div class="habit-controls"><label>唤醒名字（例如“松果”，说“小松果”）<input id="habit-wake-name" maxlength="20" placeholder="例如：松果"></label><button id="habit-listen-button" class="media-button" type="button">启动唤醒监听</button><span id="habit-listen-status" class="media-status" aria-live="polite">未启动监听</span></div>
       <form id="habit-form" class="habit-form">
@@ -122,8 +123,9 @@
     <form method="dialog"><button class="dialog-close" aria-label="关闭提醒">×</button></form>
     <p class="eyebrow">SMART CHECKLIST</p><h2 id="habit-reminder-title">出门前清单</h2><p id="habit-reminder-context" class="extension-copy"></p>
     <ul id="habit-reminder-items" class="habit-reminder-items"></ul>
-    <p class="habit-dialog-note">清单仅作提醒；需要打开储物格时，请点击对应按钮。</p>
-    <form method="dialog"><button class="primary-action">知道了</button></form>
+    <p class="habit-dialog-note">识别场景只查询库存，不会开门。仅唯一匹配且有库存的格子可申请打开；缺失、未登记或位置不明的物品会跳过。开门不减少库存。</p>
+    <ul id="habit-door-results" class="habit-door-results hidden" aria-live="polite"></ul>
+    <div class="habit-dialog-actions"><button id="habit-open-scene" class="primary-action" type="button" disabled>确认打开清单对应柜门</button><form method="dialog"><button class="secondary-action">取消（不操作柜门）</button></form></div>
   </dialog>
   <template id="locker-template">
     <article class="locker-card"><div class="locker-top"><span class="locker-number"></span><span class="door-badge"></span></div><div class="locker-visual" aria-hidden="true"><span class="locker-door"><i></i></span><span class="locker-light"></span></div><div class="locker-bottom"><span class="inventory-label">格内物品</span><span class="inventory-value"></span></div><div class="reminder-summary"></div><div class="door-actions"><button type="button" class="door-control open-door">开门</button><button type="button" class="door-control close-door">关门</button></div><div class="inventory-actions hidden"><button type="button" class="confirm-button confirm-remove">确认取出</button><button type="button" class="confirm-button confirm-add">确认存入</button><button type="button" class="confirm-button set-reminders">设置提醒</button></div></article>

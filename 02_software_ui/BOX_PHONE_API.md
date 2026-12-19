@@ -4,7 +4,7 @@
 
 ## 实现边界
 
-- **GitHub 发布边界（当前 `origin/main`）：**现有代码可调用 `GET /agent/inventory`、`POST /agent/inventory` 和 `POST /agent/inventory/read`。本文件其余接口已在当前工作区实现，但本次只发布文档；对方可以先按 OpenAPI 开发客户端或模拟联调，状态、历史、命令、资料、提醒和照片接口要等匹配的后端代码也上传并部署后才能实连。
+- **代码与文档状态：**本文依据当前项目工作区描述接口。模拟模式可用于软件流程验证；文档本身不表示相关流程已经验收通过。请部署与文档版本一致的后端后再联调。
 
 - `backend.py` 是当前项目的权威状态服务：库存、存取历史、任务、门状态和抓拍记录保存在运行后端的电脑/设备数据目录。
 - Agent 接口只有在启动时设置 `AGENT_API_TOKEN` 后才会启动，默认监听 `127.0.0.1:8134`。每个 `/agent/*` 请求都必须带 `Authorization: Bearer <token>`。
@@ -20,6 +20,35 @@
 - 认证头：`Authorization: Bearer <AGENT_API_TOKEN>`。不要把令牌放在 URL、源码或 Git 中。
 - 主要错误状态：`400` 参数错误、`401` 令牌错误、`404` 记录/路由不存在、`409` 同一 `event_id` 对应不同内容、`502` 柜门或命令执行未获得有效结果。
 - 主页面 8000 端口没有 Agent Bearer 鉴权，不要把它暴露给公网。Agent/手机接口 8134 也不要直接做路由器端口映射；跨网络访问应使用受控 HTTPS 或私有 VPN，并将 `AGENT_HOST` 绑定到盒子实际 VPN 地址。相同设备上的 Harness 可使用 loopback 地址。
+
+## 出门场景接口
+
+场景配置保存在后端 `LOCKER_DATA_DIR/habit_memory.json`，不是浏览器 `localStorage`。`GET/POST /agent/habits` 需要 Bearer Token；`GET` 返回 `revision` 与 `habits`，`POST` 用 `expected_revision` 和 `event_id` 做版本冲突与重放检查。场景对象含 `wakeName`、`routines`；每个场景包含唯一 `id`、`name`、非空 `triggers`、非空 `items`。
+
+### `POST /api/habits/match`（本地页面接口，无 Agent Bearer 鉴权）
+
+请求：`{"text":"我要出门"}`。仅识别场景并查询当下库存，绝不调用门控制。命中时返回 `routine`、`suggestions`、`plan_id`、`habit_revision`、`summary` 和 `door_actions_allowed:false`；未命中返回 `intent:no_scene`。建议按 `found`（物品名规范化后完全一致、位置唯一且库存大于 0）、`missing`（登记位置但库存为 0）、`unregistered_location`（无已登记位置）、`ambiguous_location`（名称仅近似或多个格位候选，需先消除歧义）区分。近似名称会返回 `candidate_items`，但不会猜测为正确物品。只有名称完全一致、位置唯一且库存大于 0 的格子会绑定到计划。
+
+### `POST /api/habits/open` 与 `POST /agent/habits/open`
+
+`/api` 路由供本机页面使用；`/agent` 路由必须 Bearer Token。两者都要求调用方仅在用户明确点击/确认后提交 `confirmed_by_user:true`。服务端校验这个确认标记和计划绑定；它不能独立鉴定调用方是否真的展示或收到用户点击，因此调用端必须把确认按钮绑定到当前计划。请求格式：
+
+```json
+{"confirmed_by_user":true,"event_id":"unique-operation-id","plan_id":"match-response-plan-id"}
+```
+
+后端只接受自己签发的 `plan_id`。计划只保存在进程内，5 分钟到期；它绑定创建时的场景 revision 和完整库存/位置快照。场景配置或任一格库存、位置改变都会拒绝过期计划并要求重新匹配；进程重启也会清空计划。调用方不得自行指定/扩充柜格。已被阻止的格（如任务锁定）不执行开门。每格结果 `status` 为 `opened`、`already_open`、`blocked`、`mismatch` 或 `unknown`；同时查看 `open` 和 `hardware` 字段确认门磁状态。`event_id` 相同且内容相同的重放返回原结果，不再次发送控制帧；相同 ID 搭配不同计划会冲突。开门不会更新库存、写取出记录或抓拍。物品取出后仍须单独走“确认取出”。
+
+### Agent 场景相关路由
+
+- `GET /agent/habits`：读取盒端持久化规则和 revision。
+- `POST /agent/habits`：按 `expected_revision`、`event_id` 保存规则；冲突返回 `409`。
+- `POST /agent/command`：输入 `text` 命中场景时只查询并返回 `routine`、`suggestions`、`habit_revision`、`plan_id`；不会执行开门。普通明确门控命令仍受原有规则约束。
+- `POST /agent/habits/open`：上述独立确认开门入口。
+
+普通 `/api/*` 页面路由没有 Agent Bearer 鉴权且默认只供本机页面使用，不要将其暴露到公网。远程手机/盒端应使用受控 HTTPS 或私有 VPN 访问已鉴权 Agent 路由。
+
+**硬件状态：**模拟模式用于软件流程体验。串口实现仍是候选 `pinea-7byte-v1`；须由 ESP32 固件负责人确认协议版本、帧格式和串口参数后实机联调。本文档与模拟响应均不构成真实硬件联调证明。
 
 ## 读取接口
 
