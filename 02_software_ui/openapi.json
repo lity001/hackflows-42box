@@ -1,0 +1,1169 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "智能储物柜盒端与手机管理 API",
+    "version": "1.0.0",
+    "description": "与 BOX_PHONE_API.md 配套。Bearer Token 认证；查询不执行开门；客户端报告 out 不代表传感器检测到取物，也不会触发抓拍。 当前 GitHub main 仅已包含 GET/POST /agent/inventory 与 POST /agent/inventory/read；其余已文档化路由标为工作区实现，需随对应后端代码发布后才能调用。"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8134",
+      "description": "同机演示地址。远程部署应使用受控 HTTPS 或私有 VPN。"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "查询"
+    },
+    {
+      "name": "盒端命令"
+    },
+    {
+      "name": "库存"
+    },
+    {
+      "name": "抓拍"
+    }
+  ],
+  "paths": {
+    "/agent/status": {
+      "get": {
+        "tags": [
+          "查询"
+        ],
+        "summary": "读取设备、门、库存和提醒状态；只读",
+        "responses": {
+          "200": {
+            "description": "状态快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/NotConfigured"
+          }
+        },
+        "x-implementation-status": "working-tree-only"
+      }
+    },
+    "/agent/status/read": {
+      "post": {
+        "tags": [
+          "查询"
+        ],
+        "summary": "以 POST 方式读取状态；只读",
+        "responses": {
+          "200": {
+            "description": "{ok:true,state:...}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "state": {
+                      "$ref": "#/components/schemas/Status"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "state"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/NotConfigured"
+          }
+        },
+        "description": "供只支持 POST 的 Agent 工具调用。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-implementation-status": "working-tree-only"
+      }
+    },
+    "/agent/inventory": {
+      "get": {
+        "tags": [
+          "查询"
+        ],
+        "summary": "读取有库存的格子；只读",
+        "responses": {
+          "200": {
+            "description": "库存数组",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InventoryRow"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BoxQuery"
+          }
+        ],
+        "x-implementation-status": "available-in-origin-main"
+      },
+      "post": {
+        "tags": [
+          "库存"
+        ],
+        "summary": "记录存入或客户端上报的取出",
+        "responses": {
+          "200": {
+            "description": "事件结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "502": {
+            "$ref": "#/components/responses/DeviceError"
+          }
+        },
+        "description": "out 是调用方报告，不是传感器已检测到取出，不触发抓拍；仅用户明确确认或实际传感器检测后才能报告。使用稳定 event_id 重试。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InventoryEvent"
+              },
+              "example": {
+                "event_id": "phone-20261218-0001",
+                "box": 1,
+                "status": "in",
+                "name": "零食",
+                "quantity": 2,
+                "time": "2026-12-18 10:20:30"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "x-implementation-status": "available-in-origin-main"
+      }
+    },
+    "/agent/inventory/read": {
+      "post": {
+        "tags": [
+          "查询"
+        ],
+        "summary": "以 POST 方式读取库存；只读",
+        "responses": {
+          "200": {
+            "description": "库存数组",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InventoryRow"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "box": {
+                    "$ref": "#/components/schemas/Box"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-implementation-status": "available-in-origin-main"
+      }
+    },
+    "/agent/history": {
+      "get": {
+        "tags": [
+          "查询"
+        ],
+        "summary": "查询存取和物品资料变更记录",
+        "responses": {
+          "200": {
+            "description": "历史记录",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "records": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/HistoryRecord"
+                      }
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "records"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "parameters": [
+          {
+            "name": "box",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Box"
+            }
+          },
+          {
+            "name": "item",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "默认 200。",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          }
+        ],
+        "x-implementation-status": "working-tree-only"
+      }
+    },
+    "/agent/command": {
+      "post": {
+        "tags": [
+          "盒端命令"
+        ],
+        "summary": "解析盒端已识别的原句",
+        "responses": {
+          "200": {
+            "description": "本地规则解析结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "502": {
+            "$ref": "#/components/responses/DeviceError"
+          }
+        },
+        "description": "离线规则，不调用 MAP，不负责录音、唤醒或播报。查询只查询；只有明确开门意图才可能控制门；含糊时应澄清。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "additionalProperties": false
+              },
+              "example": {
+                "text": "3号门开着吗？"
+              }
+            }
+          }
+        },
+        "x-implementation-status": "working-tree-only"
+      }
+    },
+    "/agent/item": {
+      "post": {
+        "tags": [
+          "库存"
+        ],
+        "summary": "登记或修改物品资料，不改变库存数量",
+        "responses": {
+          "200": {
+            "description": "资料保存结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "description": "格内有库存且名称不同则拒绝修改；event_id 用于去重。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "event_id": {
+                    "$ref": "#/components/schemas/EventId"
+                  },
+                  "box": {
+                    "$ref": "#/components/schemas/Box"
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 120
+                  },
+                  "category": {
+                    "type": "string",
+                    "maxLength": 80
+                  },
+                  "desc": {
+                    "type": "string",
+                    "maxLength": 300
+                  }
+                },
+                "required": [
+                  "event_id",
+                  "box"
+                ],
+                "additionalProperties": false
+              },
+              "example": {
+                "event_id": "phone-item-0001",
+                "box": 1,
+                "name": "零食",
+                "category": "食品",
+                "desc": "海盐味"
+              }
+            }
+          }
+        },
+        "x-implementation-status": "working-tree-only"
+      }
+    },
+    "/agent/reminders": {
+      "post": {
+        "tags": [
+          "库存"
+        ],
+        "summary": "设置低库存和临期提醒",
+        "responses": {
+          "200": {
+            "description": "设置结果，含 ok、state 和 message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "description": "不改变库存或柜门状态。expiry_date 可传空字符串清除日期。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReminderRequest"
+              },
+              "example": {
+                "slot": 1,
+                "low_stock_threshold": 2,
+                "expiry_date": "2027-01-15",
+                "expiry_alert_days": 7
+              }
+            }
+          }
+        },
+        "x-implementation-status": "working-tree-only"
+      }
+    },
+    "/agent/photos": {
+      "get": {
+        "tags": [
+          "抓拍"
+        ],
+        "summary": "读取本机抓拍记录和设置",
+        "responses": {
+          "200": {
+            "description": "抓拍记录与设置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "records": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PhotoRecord"
+                      }
+                    },
+                    "config": {
+                      "$ref": "#/components/schemas/PhotoConfig"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "records",
+                    "config"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/NotConfigured"
+          }
+        },
+        "description": "照片保存在本机；不做人脸身份识别。",
+        "x-implementation-status": "working-tree-only"
+      }
+    },
+    "/agent/photos/{record_id}/image/{index}": {
+      "get": {
+        "tags": [
+          "抓拍"
+        ],
+        "summary": "读取一张 JPEG 抓拍照片",
+        "responses": {
+          "200": {
+            "description": "JPEG 图片",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "照片不存在或已过期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "x-implementation-status": "working-tree-only"
+      }
+    },
+    "/agent/photos/config": {
+      "post": {
+        "tags": [
+          "抓拍"
+        ],
+        "summary": "暂停或启用后续抓拍",
+        "responses": {
+          "200": {
+            "description": "当前抓拍配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "description": "暂停抓拍不影响库存和操作记录更新。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "enabled"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-implementation-status": "working-tree-only"
+      }
+    },
+    "/agent/photos/delete": {
+      "post": {
+        "tags": [
+          "抓拍"
+        ],
+        "summary": "立即删除一条抓拍记录及其照片",
+        "responses": {
+          "200": {
+            "description": "删除结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "deleted": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "deleted"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "记录不存在或已过期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "record_id": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{32}$"
+                  }
+                },
+                "required": [
+                  "record_id"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "x-implementation-status": "working-tree-only"
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "AGENT_API_TOKEN",
+        "description": "由本机环境变量 AGENT_API_TOKEN 配置；不要写入 URL、源码或 Git。"
+      }
+    },
+    "parameters": {
+      "BoxQuery": {
+        "name": "box",
+        "in": "query",
+        "description": "可选格号 1-4。",
+        "schema": {
+          "$ref": "#/components/schemas/Box"
+        }
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "当请求体未提供 event_id 时作为去重标识。",
+        "schema": {
+          "type": "string",
+          "maxLength": 128
+        }
+      }
+    },
+    "requestBodies": {
+      "Empty": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "参数或 JSON 错误",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Bearer Token 错误",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotConfigured": {
+        "description": "未设置 AGENT_API_TOKEN",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DeviceError": {
+        "description": "设备或命令未获得有效结果",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "event_id 已用于不同内容",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Box": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 4
+      },
+      "EventId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9._:-]+$"
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ]
+      },
+      "InventoryRow": {
+        "type": "object",
+        "properties": {
+          "box": {
+            "$ref": "#/components/schemas/Box"
+          },
+          "name": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "time": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "box",
+          "name",
+          "quantity",
+          "time"
+        ]
+      },
+      "InventoryEvent": {
+        "type": "object",
+        "properties": {
+          "event_id": {
+            "$ref": "#/components/schemas/EventId"
+          },
+          "box": {
+            "$ref": "#/components/schemas/Box"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "in",
+              "out"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "time": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"
+          }
+        },
+        "required": [
+          "box",
+          "status",
+          "name",
+          "quantity",
+          "time"
+        ],
+        "additionalProperties": false
+      },
+      "EventResponse": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "duplicate": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "event_id"
+        ],
+        "additionalProperties": true
+      },
+      "CommandResponse": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "intent": {
+            "type": "string"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Box"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reply": {
+            "type": "string"
+          },
+          "hardware_mode": {
+            "type": "string",
+            "enum": [
+              "sim",
+              "serial"
+            ]
+          },
+          "hardware": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "ok",
+          "intent",
+          "slot",
+          "reply",
+          "hardware_mode"
+        ]
+      },
+      "Status": {
+        "type": "object",
+        "description": "app.state() 状态对象；门状态 open 可以为 true、false 或 null。",
+        "additionalProperties": true
+      },
+      "StatusResponse": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "hardware_mode": {
+            "type": "string",
+            "enum": [
+              "sim",
+              "serial"
+            ]
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "command_semantic_mode": {
+            "type": "string",
+            "const": "offline-rules"
+          },
+          "serial_port": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "serial_baud": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "hardware_check": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "doors": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "slots": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "photo_capture": {
+            "$ref": "#/components/schemas/PhotoConfig"
+          }
+        },
+        "required": [
+          "ok",
+          "hardware_mode",
+          "protocol",
+          "command_semantic_mode",
+          "doors",
+          "slots",
+          "alerts",
+          "photo_capture"
+        ]
+      },
+      "HistoryRecord": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "slot": {
+            "$ref": "#/components/schemas/Box"
+          },
+          "item": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "time": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ReminderRequest": {
+        "type": "object",
+        "properties": {
+          "slot": {
+            "$ref": "#/components/schemas/Box"
+          },
+          "low_stock_threshold": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000,
+            "default": 0
+          },
+          "expiry_date": {
+            "type": "string",
+            "pattern": "^$|^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "expiry_alert_days": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 365,
+            "default": 7
+          }
+        },
+        "required": [
+          "slot"
+        ],
+        "additionalProperties": false
+      },
+      "PhotoConfig": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "retention_days": {
+            "const": 30,
+            "type": "integer"
+          },
+          "camera_index": {
+            "type": "integer"
+          },
+          "storage": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "retention_days"
+        ]
+      },
+      "PhotoRecord": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "slot": {
+            "$ref": "#/components/schemas/Box"
+          },
+          "item": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "event": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "taken_at": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "captured_at": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "paused",
+              "captured",
+              "failed"
+            ]
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}
