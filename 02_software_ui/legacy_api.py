@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -142,6 +143,10 @@ class LegacyApiHandler(BaseHTTPRequestHandler):
     def queue(self) -> LegacySerialQueue:
         return self.server.serial_queue  # type: ignore[attr-defined]
 
+    @property
+    def face_memory(self) -> Any:
+        return getattr(self.server, "face_memory", None)
+
     def _send_json(self, status: int, body: Any) -> None:
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -239,14 +244,71 @@ class LegacyApiHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
         if parsed.path == "/health":
+            snapshot = self.locker_app.state()
             self._send_json(200, {
                 "ok": True,
                 "service": "hackflows-smart-ai-locker-legacy-api",
                 "storage": "current-locker-json",
                 "serial_pending": self.queue.pending(),
-                "hardware_mode": self.locker_app.state().get("hardware_mode", "unknown"),
+                "hardware_mode": snapshot.get("hardware_mode", "unknown"),
+                "alerts": snapshot.get("alerts", []),
+                "doors": snapshot.get("doors", {}),
+                "photo_capture": self.face_memory.status() if self.face_memory else None,
                 "notice": "旧版 API 兼容层；库存取出仍需明确确认，库存更新不会自动开门。",
             })
+            return
+        if parsed.path == "/status":
+            snapshot = self.locker_app.state()
+            self._send_json(200, {
+                "ok": True,
+                "hardware_mode": snapshot.get("hardware_mode", "unknown"),
+                "protocol": snapshot.get("protocol"),
+                "serial_port": snapshot.get("serial_port"),
+                "serial_baud": snapshot.get("serial_baud"),
+                "doors": snapshot.get("doors", {}),
+                "alerts": snapshot.get("alerts", []),
+                "photo_capture": self.face_memory.status() if self.face_memory else None,
+            })
+            return
+        if parsed.path == "/records":
+            self._send_json(200, {"ok": True, "records": self.locker_app.search_memory()[:200]})
+            return
+        if parsed.path == "/reminders":
+            snapshot = self.locker_app.state()
+            self._send_json(200, {
+                "ok": True,
+                "alerts": snapshot.get("alerts", []),
+                "slots": snapshot.get("slots", {}),
+                "door_alert_after_seconds": snapshot.get("door_alert_after_seconds"),
+            })
+            return
+        if parsed.path == "/face-records":
+            if self.face_memory is None:
+                self._send_json(503, {"ok": False, "error": "抓拍服务未挂载"})
+                return
+            self._send_json(200, {
+                "ok": True,
+                "records": self.face_memory.list_records(),
+                "config": self.face_memory.status(),
+            })
+            return
+        image_match = re.fullmatch(r"/face-records/([a-f0-9]{32})/image/(\d+)", parsed.path)
+        if image_match:
+            if self.face_memory is None:
+                self._send_json(503, {"ok": False, "error": "抓拍服务未挂载"})
+                return
+            image = self.face_memory.image(image_match.group(1), int(image_match.group(2)))
+            if image is None:
+                self._send_json(404, {"ok": False, "error": "照片不存在或已过期"})
+            else:
+                raw = image
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(raw)
             return
         if parsed.path == "/serial/next":
             event = self.queue.next()
@@ -326,14 +388,61 @@ class LegacyApiHandler(BaseHTTPRequestHandler):
             "/inventory", "/inventory/query", "/inventory/update",
             "/doors/open", "/doors/close",
             "/serial/ack", "/serial/fail", "/serial/wait",
+            "/inventory/reminders", "/face-recording/config", "/face-records/delete",
+            "/command",
         }
         if path not in supported:
             self._send_json(404, {"ok": False, "error": "Not found"})
             return
         try:
             payload = self._read_json()
+            if path == "/command":
+                text = payload.get("text")
+                if not isinstance(text, str) or not text.strip() or len(text) > 1000:
+                    raise ValueError("text 必须是 1-1000 个字符")
+                result = self.locker_app.command(text.strip(), offline_only=True)
+                state = result.get("state", self.locker_app.state())
+                response = {
+                    "ok": True,
+                    "intent": result.get("intent", "clarify"),
+                    "slot": result.get("slot"),
+                    "reply": result.get("reply", "需要进一步确认。"),
+                    "hardware_mode": state.get("hardware_mode", "unknown"),
+                    "hardware": result.get("hardware"),
+                    "state": state,
+                }
+                for key in ("routine", "suggestions", "habit_revision", "plan_id", "summary",
+                            "door_actions_allowed"):
+                    if key in result:
+                        response[key] = result[key]
+                self._send_json(200, response)
+                return
             if path in {"/inventory", "/inventory/update"}:
                 self._update_inventory(payload)
+                return
+            if path == "/inventory/reminders":
+                self._send_json(200, self.locker_app.set_inventory_reminders(payload))
+                return
+            if path == "/face-recording/config":
+                if self.face_memory is None:
+                    self._send_json(503, {"ok": False, "error": "抓拍服务未挂载"})
+                    return
+                enabled = payload.get("enabled")
+                if type(enabled) is not bool:
+                    raise ValueError("enabled must be a boolean")
+                self._send_json(200, {"ok": True, "config": self.face_memory.configure(enabled)})
+                return
+            if path == "/face-records/delete":
+                if self.face_memory is None:
+                    self._send_json(503, {"ok": False, "error": "抓拍服务未挂载"})
+                    return
+                record_id = payload.get("record_id")
+                if not isinstance(record_id, str) or not re.fullmatch(r"[a-f0-9]{32}", record_id):
+                    raise ValueError("record_id 无效")
+                if not self.face_memory.delete(record_id):
+                    self._send_json(404, {"ok": False, "error": "记录不存在或已过期"})
+                    return
+                self._send_json(200, {"ok": True, "deleted": True})
                 return
             if path == "/inventory/query":
                 requested = payload.get("box")
@@ -398,8 +507,10 @@ class LegacyApiHandler(BaseHTTPRequestHandler):
         return
 
 
-def create_legacy_server(host: str, port: int, locker_app: Any, queue_path: Path) -> ThreadingHTTPServer:
+def create_legacy_server(host: str, port: int, locker_app: Any, queue_path: Path,
+                         face_memory: Any = None) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer((host, port), LegacyApiHandler)
     server.locker_app = locker_app  # type: ignore[attr-defined]
     server.serial_queue = LegacySerialQueue(queue_path)  # type: ignore[attr-defined]
+    server.face_memory = face_memory  # type: ignore[attr-defined]
     return server

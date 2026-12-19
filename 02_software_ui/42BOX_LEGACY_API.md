@@ -208,6 +208,52 @@ GET /inventory?box=3
 }
 ```
 
+## Agent 助手和手机同步接口
+
+### `POST /command`
+
+手机 App 的“Agent 助手”把自然语言发送到盒端后端。电脑端仍是 Agent、库存记忆和硬件控制的唯一业务来源，手机只显示结果。
+
+请求：
+
+```json
+{"text":"我的钥匙在哪里？"}
+```
+
+返回中包含 `intent`、`reply`、`hardware_mode` 和必要时的 `state`。查询语句只查询，不会开门；只有明确的开门语句才会进入门动作流程。
+
+### `GET /records`
+
+返回电脑端存取历史。手机不建立第二份库存。
+
+### `GET /reminders`
+
+返回低库存、临近有效期、门长时间未关、门磁未知或门状态不一致提醒。
+
+### `GET /face-records`
+
+返回取物抓拍记录和 `config`。记录只在用户确认取出后创建；开门、查询库存、查询门状态和关门不会抓拍。照片默认保存在电脑本地，不做人脸身份识别，保存期限为 30 天。
+
+照片地址由返回记录中的 `images` 字段提供，手机只读取，不把照片上传到云端。
+
+### `POST /face-recording/config`
+
+暂停或恢复确认取出时的本地抓拍：
+
+```json
+{"enabled":false}
+```
+
+暂停后仍然可以更新库存和存取历史，抓拍记录会标记为 `paused`。
+
+### `POST /face-records/delete`
+
+按 `record_id` 手动删除本地照片和关联记录。
+
+```json
+{"record_id":"32位十六进制记录编号"}
+```
+
 ## 当前 42Box App 设置
 
 1. 启动电脑端 `python backend.py`；

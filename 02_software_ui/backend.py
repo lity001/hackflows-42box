@@ -2180,7 +2180,7 @@ if __name__ == "__main__":
     legacy_server = None
     if LEGACY_API_ENABLED:
         try:
-            legacy_server = create_legacy_server(LEGACY_HOST, LEGACY_PORT, app, LEGACY_QUEUE_FILE)
+            legacy_server = create_legacy_server(LEGACY_HOST, LEGACY_PORT, app, LEGACY_QUEUE_FILE, face_memory)
             threading.Thread(target=legacy_server.serve_forever, daemon=True, name="legacy-mobile-api").start()
             print(f"旧版手机接口兼容层运行在 http://{LEGACY_HOST}:{LEGACY_PORT}/")
         except OSError as exc:

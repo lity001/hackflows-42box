@@ -2,6 +2,8 @@ package com.pineacam.locker;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -24,6 +26,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -49,6 +52,9 @@ public class MainActivity extends Activity {
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final List<InventoryRow> inventory = new ArrayList<>();
+    private final List<HistoryRow> history = new ArrayList<>();
+    private final List<CaptureRow> captures = new ArrayList<>();
+    private final List<String> alerts = new ArrayList<>();
     private LinearLayout root;
     private LinearLayout content;
     private TextView connection;
@@ -61,6 +67,13 @@ public class MainActivity extends Activity {
     private int activeTab = 0;
     private String connectionLabel = "未连接电脑服务器";
     private int connectionColor = MUTED;
+    private boolean alertsAvailable;
+    private boolean historySupported;
+    private boolean captureSupported;
+    private boolean captureEnabled;
+    private int captureRetentionDays = 30;
+    private String historyMessage = "连接盒端后点击刷新读取存取历史。";
+    private String captureMessage = "连接盒端后点击刷新读取抓拍记录。";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -205,7 +218,7 @@ public class MainActivity extends Activity {
         hero.addView(heroText, new LinearLayout.LayoutParams(0, -2, 1));
 
         ImageView mascot = new ImageView(this);
-        mascot.setImageResource(R.drawable.pinecone_mascot_v1);
+        mascot.setImageResource(R.drawable.agent_mascot);
         mascot.setScaleType(ImageView.ScaleType.FIT_CENTER);
         hero.addView(mascot, lp(147, 166));
         LinearLayout.LayoutParams heroLp = lp(-1, 176);
@@ -217,9 +230,10 @@ public class MainActivity extends Activity {
             render();
         });
         addHomeCard("最近记录", "查看存取历史与操作日志", v -> {
-            activeTab = 2;
-            render();
+            openTab(2);
         });
+        addHomeCard("Agent 助手", "查询库存、匹配场景并获得盒端反馈", v -> showAgentDialog());
+        addHomeCard("取物抓拍", "查看照片、暂停拍摄和手动删除记录", v -> openTab(3));
     }
 
     private void renderCabinetPage() {
@@ -243,6 +257,8 @@ public class MainActivity extends Activity {
         statusLp.bottomMargin = dp(2);
         content.addView(statusRow, statusLp);
 
+        renderReminderCards();
+
         for (int box = 1; box <= 4; box++) addBox(box);
     }
 
@@ -254,7 +270,25 @@ public class MainActivity extends Activity {
         hintLp.topMargin = dp(8);
         hintLp.bottomMargin = dp(18);
         content.addView(hint, hintLp);
-        addInfoCard("历史记录接口", legacyApi ? "旧版 8765 接口只同步库存和柜门队列；完整存取历史请在电脑端 42Box 页面查看。" : "当前 APK 已连接库存接口；盒端历史记录接口接通后会在这里显示完整时间线。", legacyApi ? "电脑端查看" : "待盒端提供历史数据");
+
+        LinearLayout statusRow = row();
+        statusRow.setPadding(dp(14), dp(11), dp(14), dp(11));
+        statusRow.setBackground(shape(Color.WHITE, LINE, 16));
+        TextView status = text(historySupported ? "电脑端存取历史已同步" : historyMessage, 12,
+                historySupported ? GREEN : MUTED, false);
+        statusRow.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        Button refresh = button("刷新", false);
+        refresh.setOnClickListener(v -> loadHistory());
+        statusRow.addView(refresh, lp(64, 38));
+        content.addView(statusRow, lp(-1, -2));
+
+        if (!historySupported) {
+            addInfoCard("存取记录", historyMessage, "等待电脑端接口");
+        } else if (history.isEmpty()) {
+            addInfoCard("存取记录", "电脑端还没有存入或取出记录。", "暂无记录");
+        } else {
+            for (HistoryRow record : history) addHistoryCard(record);
+        }
     }
 
     private void renderCapturePage() {
@@ -265,7 +299,32 @@ public class MainActivity extends Activity {
         hintLp.topMargin = dp(8);
         hintLp.bottomMargin = dp(18);
         content.addView(hint, hintLp);
-        addInfoCard("本地照片记录", legacyApi ? "旧版 8765 接口不提供照片列表；取物照片仍由电脑端 42Box 后端本地保存和清理。" : "当前后端负责抓拍、30 天自动清理和手动删除；本页面会在抓拍接口接通后显示照片。", "不做人脸身份识别");
+
+        LinearLayout statusRow = row();
+        statusRow.setPadding(dp(14), dp(11), dp(14), dp(11));
+        statusRow.setBackground(shape(Color.WHITE, LINE, 16));
+        String captureText = captureSupported
+                ? (captureEnabled ? "抓拍已开启 · 保存 30 天后自动清理" : "抓拍已暂停 · 电脑端仍保留历史记录")
+                : captureMessage;
+        TextView status = text(captureText, 12, captureSupported ? GREEN : MUTED, false);
+        statusRow.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        if (captureSupported) {
+            Button toggle = button(captureEnabled ? "暂停拍摄" : "恢复拍摄", false);
+            toggle.setOnClickListener(v -> setCaptureEnabled(!captureEnabled));
+            statusRow.addView(toggle, lp(96, 38));
+        }
+        Button refresh = button("刷新", false);
+        refresh.setOnClickListener(v -> loadCaptures());
+        statusRow.addView(refresh, lp(64, 38));
+        content.addView(statusRow, lp(-1, -2));
+
+        if (!captureSupported) {
+            addInfoCard("本地照片记录", captureMessage, "等待电脑端接口");
+        } else if (captures.isEmpty()) {
+            addInfoCard("本地照片记录", "确认取出后才会生成抓拍记录；当前没有照片记录。", "不做人脸身份识别");
+        } else {
+            for (CaptureRow record : captures) addCaptureCard(record);
+        }
     }
 
     private void renderSettingsPage() {
@@ -319,6 +378,81 @@ public class MainActivity extends Activity {
         content.addView(card, lp(-1, -2));
     }
 
+    private void renderReminderCards() {
+        if (!alertsAvailable) {
+            addInfoCard("库存与门状态提醒", "当前服务器没有同步提醒字段；连接新版电脑端后会显示低库存、临期和门状态提醒。", "等待提醒接口");
+            return;
+        }
+        if (alerts.isEmpty()) {
+            addInfoCard("库存与门状态提醒", "当前没有需要处理的提醒。", "状态正常");
+            return;
+        }
+        for (String message : alerts) addInfoCard("需要处理的提醒", message, "请检查");
+    }
+
+    private void addHistoryCard(HistoryRow record) {
+        LinearLayout card = column();
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        card.setBackground(shape(Color.WHITE, LINE, 18));
+        LinearLayout.LayoutParams cardLp = lp(-1, -2);
+        cardLp.topMargin = dp(10);
+        content.addView(card, cardLp);
+        LinearLayout titleRow = row();
+        String operation = "take".equals(record.operation) ? "取出" : "store".equals(record.operation) ? "存入" : "更新";
+        titleRow.addView(text(operation + " · " + record.item, 16, NAVY, true),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        titleRow.addView(text(record.quantity > 0 ? "× " + record.quantity : "", 13, GREEN, true));
+        card.addView(titleRow);
+        card.addView(text(record.box > 0 ? record.box + "号格" : "未指定格子", 12, TEAL_DARK, false), lp(-1, 22));
+        card.addView(text(record.time, 11, MUTED, false), lp(-1, 21));
+        if (!record.result.isEmpty()) card.addView(text("结果：" + record.result, 12, INK, false), lp(-1, 22));
+        if (!record.source.isEmpty()) card.addView(text("来源：" + record.source, 11, MUTED, false), lp(-1, 21));
+    }
+
+    private void addCaptureCard(CaptureRow record) {
+        LinearLayout card = column();
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        card.setBackground(shape(Color.WHITE, LINE, 18));
+        LinearLayout.LayoutParams cardLp = lp(-1, -2);
+        cardLp.topMargin = dp(10);
+        content.addView(card, cardLp);
+        LinearLayout titleRow = row();
+        titleRow.addView(text(record.item + " · " + record.slot + "号格", 16, NAVY, true),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        titleRow.addView(text(captureStatusText(record.status), 12,
+                "captured".equals(record.status) ? GREEN : MUTED, true));
+        card.addView(titleRow);
+        card.addView(text("取出时间：" + record.takenAt, 11, MUTED, false), lp(-1, 22));
+        card.addView(text("来源：" + record.source, 11, MUTED, false), lp(-1, 22));
+        if (record.expiresAt.length() > 0) {
+            card.addView(text("自动删除：" + record.expiresAt, 11, MUTED, false), lp(-1, 22));
+        }
+        if (record.images.isEmpty()) {
+            card.addView(text("当前没有可查看的照片，可能是摄像头不可用或抓拍已暂停。", 12, MUTED, false), lp(-1, 28));
+        } else {
+            for (String imagePath : record.images) {
+                ImageView image = new ImageView(this);
+                image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                image.setBackground(shape(PALE, LINE, 14));
+                card.addView(image, lp(-1, 190));
+                loadImage(imagePath, image);
+            }
+        }
+        Button delete = button("删除这条抓拍记录", false);
+        delete.setOnClickListener(v -> confirmDeleteCapture(record.id));
+        LinearLayout.LayoutParams deleteLp = lp(-1, 40);
+        deleteLp.topMargin = dp(8);
+        card.addView(delete, deleteLp);
+    }
+
+    private String captureStatusText(String status) {
+        if ("captured".equals(status)) return "已抓拍";
+        if ("failed".equals(status)) return "抓拍失败";
+        if ("paused".equals(status)) return "已暂停";
+        if ("pending".equals(status)) return "抓拍中";
+        return status.isEmpty() ? "未知" : status;
+    }
+
     private void addBottomNavigation() {
         final String[] labels = {"首页", "柜格", "记录", "抓拍", "我的"};
         final String[] icons = {"⌂", "▦", "☷", "▣", "♙"};
@@ -339,8 +473,7 @@ public class MainActivity extends Activity {
             label.setGravity(Gravity.CENTER);
             item.addView(label, lp(-1, 18));
             item.setOnClickListener(v -> {
-                activeTab = tab;
-                render();
+                openTab(tab);
             });
             nav.addView(item, new LinearLayout.LayoutParams(0, dp(62), 1));
         }
@@ -349,6 +482,13 @@ public class MainActivity extends Activity {
         navLp.rightMargin = dp(16);
         navLp.bottomMargin = dp(11);
         root.addView(nav, navLp);
+    }
+
+    private void openTab(int tab) {
+        activeTab = tab;
+        render();
+        if (tab == 2) loadHistory();
+        if (tab == 3) loadCaptures();
     }
 
     private void addBox(int box) {
@@ -433,6 +573,284 @@ public class MainActivity extends Activity {
         button.setTextColor(primary ? Color.WHITE : TEAL_DARK);
         button.setBackground(shape(primary ? GREEN : PALE, 0, 12));
         return button;
+    }
+
+    private void showAgentDialog() {
+        EditText input = new EditText(this);
+        input.setSingleLine(false);
+        input.setMinLines(2);
+        input.setHint("例如：我的钥匙在哪里？ 或 我要出门");
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        ImageView agentImage = new ImageView(this);
+        agentImage.setImageResource(R.drawable.agent_mascot);
+        agentImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        agentImage.setAdjustViewBounds(true);
+        LinearLayout dialogBody = column();
+        dialogBody.setPadding(dp(20), 0, dp(20), 0);
+        dialogBody.addView(agentImage, lp(-1, 105));
+        dialogBody.addView(input, lp(-1, -2));
+        new AlertDialog.Builder(this)
+                .setTitle("42Box Agent 助手")
+                .setMessage("指令会先由电脑端 Agent 判断。查询不会开门，只有明确确认后才允许执行开门。")
+                .setView(dialogBody)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("发送", (dialog, which) -> {
+                    String command = input.getText().toString().trim();
+                    if (command.isEmpty()) {
+                        showMessage("请输入一句话");
+                        return;
+                    }
+                    JSONObject payload = new JSONObject();
+                    try {
+                        payload.put("text", command);
+                    } catch (JSONException ignored) {
+                    }
+                    request(legacyApi ? "POST" : "POST", legacyApi ? "/command" : "/agent/command",
+                            payload, response -> {
+                                JSONObject result = (JSONObject) response;
+                                String reply = result.optString("reply", result.optString("error", "电脑端没有返回文字结果"));
+                                showMessage(reply);
+                            });
+                })
+                .show();
+    }
+
+    private void loadHistory() {
+        if (server.isEmpty()) {
+            historySupported = false;
+            historyMessage = "请先在“我的 → 服务器设置”填写电脑端地址。";
+            if (activeTab == 2) render();
+            return;
+        }
+        String path = legacyApi ? "/records" : "/agent/history?limit=200";
+        requestOptional("GET", path, null, result -> {
+            history.clear();
+            if (!(result instanceof JSONObject)) {
+                historySupported = false;
+                historyMessage = "电脑端返回的历史记录格式无法识别。";
+            } else {
+                JSONObject object = (JSONObject) result;
+                if (object.optBoolean("_unavailable", false)) {
+                    historySupported = false;
+                    historyMessage = "当前电脑服务器还没有开放存取历史接口，请更新电脑端后端。";
+                } else {
+                    JSONArray rows = object.optJSONArray("records");
+                    if (rows == null) {
+                        historySupported = false;
+                        historyMessage = object.optString("error", "电脑端没有返回存取历史");
+                    } else {
+                        historySupported = true;
+                        for (int i = 0; i < rows.length(); i++) {
+                            JSONObject row = rows.optJSONObject(i);
+                            if (row == null) continue;
+                            history.add(new HistoryRow(
+                                    row.optString("operation", ""),
+                                    row.optInt("slot", row.optInt("box", 0)),
+                                    row.optString("item", row.optString("name", "未命名物品")),
+                                    row.optInt("quantity", 0),
+                                    row.optString("time", row.optString("created_at", "")),
+                                    row.optString("result", ""),
+                                    row.optString("source", "")
+                            ));
+                        }
+                        historyMessage = "存取历史已同步。";
+                    }
+                }
+            }
+            if (activeTab == 2) render();
+        });
+    }
+
+    private void loadCaptures() {
+        if (server.isEmpty()) {
+            captureSupported = false;
+            captureMessage = "请先在“我的 → 服务器设置”填写电脑端地址。";
+            if (activeTab == 3) render();
+            return;
+        }
+        String path = legacyApi ? "/face-records" : "/agent/photos";
+        requestOptional("GET", path, null, result -> {
+            captures.clear();
+            if (!(result instanceof JSONObject)) {
+                captureSupported = false;
+                captureMessage = "电脑端返回的抓拍格式无法识别。";
+            } else {
+                JSONObject object = (JSONObject) result;
+                if (object.optBoolean("_unavailable", false)) {
+                    captureSupported = false;
+                    captureMessage = "当前电脑服务器还没有开放抓拍接口，请更新电脑端后端。";
+                } else {
+                    JSONArray rows = object.optJSONArray("records");
+                    JSONObject config = object.optJSONObject("config");
+                    if (rows == null || config == null) {
+                        captureSupported = false;
+                        captureMessage = object.optString("error", "电脑端没有返回抓拍记录");
+                    } else {
+                        captureSupported = true;
+                        captureEnabled = config.optBoolean("enabled", false);
+                        captureRetentionDays = config.optInt("retention_days", 30);
+                        for (int i = 0; i < rows.length(); i++) {
+                            JSONObject row = rows.optJSONObject(i);
+                            if (row == null) continue;
+                            ArrayList<String> images = new ArrayList<>();
+                            JSONArray imageRows = row.optJSONArray("images");
+                            if (imageRows != null) {
+                                for (int j = 0; j < imageRows.length(); j++) {
+                                    String image = imageRows.optString(j, "");
+                                    if (!image.isEmpty()) images.add(image);
+                                }
+                            }
+                            captures.add(new CaptureRow(
+                                    row.optString("id", ""),
+                                    row.optInt("slot", 0),
+                                    row.optString("item", "未命名物品"),
+                                    row.optString("quantity", ""),
+                                    row.optString("taken_at", row.optString("created_at", "")),
+                                    row.optString("source", "电脑端"),
+                                    row.optString("status", ""),
+                                    row.optString("expires_at", ""),
+                                    images
+                            ));
+                        }
+                        captureMessage = "抓拍记录已同步，保存期限为 " + captureRetentionDays + " 天。";
+                    }
+                }
+            }
+            if (activeTab == 3) render();
+        });
+    }
+
+    private void setCaptureEnabled(boolean enabled) {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("enabled", enabled);
+        } catch (JSONException ignored) {
+        }
+        String path = legacyApi ? "/face-recording/config" : "/agent/photos/config";
+        request("POST", path, payload, response -> {
+            captureEnabled = enabled;
+            showMessage(enabled ? "已恢复拍摄" : "已暂停拍摄");
+            loadCaptures();
+        });
+    }
+
+    private void confirmDeleteCapture(String recordId) {
+        new AlertDialog.Builder(this)
+                .setTitle("删除抓拍记录？")
+                .setMessage("照片文件和关联记录都会从电脑端本地删除，删除后不能恢复。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("立即删除", (dialog, which) -> {
+                    JSONObject payload = new JSONObject();
+                    try {
+                        payload.put("record_id", recordId);
+                    } catch (JSONException ignored) {
+                    }
+                    String path = legacyApi ? "/face-records/delete" : "/agent/photos/delete";
+                    request("POST", path, payload, response -> {
+                        showMessage("抓拍记录已删除");
+                        loadCaptures();
+                    });
+                })
+                .show();
+    }
+
+    private void loadImage(String imagePath, ImageView target) {
+        if (server.isEmpty()) return;
+        final String targetUrl = imagePath.startsWith("http://") || imagePath.startsWith("https://")
+                ? imagePath : server + imagePath;
+        io.execute(() -> {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) new URL(targetUrl).openConnection();
+                connection.setConnectTimeout(4000);
+                connection.setReadTimeout(8000);
+                connection.setRequestMethod("GET");
+                connection.setRequestProperty("Accept", "image/jpeg");
+                if (!legacyApi && !token.isEmpty()) {
+                    connection.setRequestProperty("Authorization", "Bearer " + token);
+                }
+                int status = connection.getResponseCode();
+                if (status < 200 || status >= 300) return;
+                InputStream stream = connection.getInputStream();
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = stream.read(buffer)) >= 0) output.write(buffer, 0, count);
+                stream.close();
+                Bitmap bitmap = BitmapFactory.decodeByteArray(output.toByteArray(), 0, output.size());
+                runOnUiThread(() -> {
+                    if (bitmap != null) target.setImageBitmap(bitmap);
+                });
+            } catch (Exception ignored) {
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        });
+    }
+
+    private void updateAlerts(JSONObject state) {
+        JSONArray rows = state.optJSONArray("alerts");
+        alerts.clear();
+        alertsAvailable = rows != null;
+        if (rows == null) return;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row != null) alerts.add(row.optString("message", "需要检查盒端状态"));
+            else if (!rows.optString(i, "").isEmpty()) alerts.add(rows.optString(i));
+        }
+    }
+
+    /** Read an optional synchronization endpoint without interrupting the user on older servers. */
+    private void requestOptional(String method, String path, JSONObject payload, Success success) {
+        if (busy || server.isEmpty() || (!legacyApi && token.isEmpty())) return;
+        busy = true;
+        final String base = server;
+        io.execute(() -> {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) new URL(base + path).openConnection();
+                connection.setConnectTimeout(4000);
+                connection.setReadTimeout(8000);
+                connection.setRequestMethod(method);
+                connection.setRequestProperty("Accept", "application/json");
+                if (!legacyApi && !token.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + token);
+                if (payload != null) {
+                    connection.setDoOutput(true);
+                    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    try (OutputStream output = connection.getOutputStream()) {
+                        output.write(payload.toString().getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+                int status = connection.getResponseCode();
+                InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+                StringBuilder body = new StringBuilder();
+                if (stream != null) {
+                    try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) body.append(line);
+                    }
+                }
+                if (status < 200 || status >= 300) {
+                    JSONObject unavailable = new JSONObject();
+                    unavailable.put("_unavailable", true);
+                    unavailable.put("error", body.length() > 0 ? body.toString() : "HTTP " + status);
+                    runOnUiThread(() -> { busy = false; success.accept(unavailable); });
+                    return;
+                }
+                Object parsed = body.length() > 0 && body.charAt(0) == '['
+                        ? new JSONArray(body.toString()) : new JSONObject(body.toString());
+                runOnUiThread(() -> { busy = false; success.accept(parsed); });
+            } catch (Exception ignored) {
+                JSONObject unavailable = new JSONObject();
+                try {
+                    unavailable.put("_unavailable", true);
+                    unavailable.put("error", "可选同步接口暂时不可用");
+                } catch (JSONException ignoredJson) { }
+                runOnUiThread(() -> { busy = false; success.accept(unavailable); });
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        });
     }
 
     private void showSettings() {
@@ -568,6 +986,7 @@ public class MainActivity extends Activity {
         }
         request("GET", legacyApi ? "/health" : "/agent/status", null, status -> {
             JSONObject state = (JSONObject) status;
+            updateAlerts(state);
             request("GET", legacyApi ? "/inventory" : "/agent/inventory", null, response -> {
                 inventory.clear();
                 try {
@@ -686,6 +1105,52 @@ public class MainActivity extends Activity {
             this.name = name;
             this.quantity = quantity;
             this.time = time;
+        }
+    }
+
+    private static class HistoryRow {
+        final String operation;
+        final int box;
+        final String item;
+        final int quantity;
+        final String time;
+        final String result;
+        final String source;
+
+        HistoryRow(String operation, int box, String item, int quantity, String time,
+                   String result, String source) {
+            this.operation = operation;
+            this.box = box;
+            this.item = item;
+            this.quantity = quantity;
+            this.time = time;
+            this.result = result;
+            this.source = source;
+        }
+    }
+
+    private static class CaptureRow {
+        final String id;
+        final int slot;
+        final String item;
+        final String quantity;
+        final String takenAt;
+        final String source;
+        final String status;
+        final String expiresAt;
+        final ArrayList<String> images;
+
+        CaptureRow(String id, int slot, String item, String quantity, String takenAt,
+                   String source, String status, String expiresAt, ArrayList<String> images) {
+            this.id = id;
+            this.slot = slot;
+            this.item = item;
+            this.quantity = quantity;
+            this.takenAt = takenAt;
+            this.source = source;
+            this.status = status;
+            this.expiresAt = expiresAt;
+            this.images = images;
         }
     }
 }
