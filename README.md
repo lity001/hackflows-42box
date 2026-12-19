@@ -28,7 +28,7 @@ python backend.py
 
 ## 当前接入状态
 
-- 默认柜门为软件模拟模式。仓库的串口适配和个人实验程序中的帧格式仍需用目标 ESP32 固件实机核对。
+- 默认柜门为软件模拟模式。已检查队友提供的 ESP-IDF 6.1.0 ESP32 工程：它使用 7 字节控制帧并返回 AA，但没有 STATUS/门磁；因此真实门状态闭环和实体联调仍未完成，详见 `03_serial_protocol/ESP32_IDF61_PROTOCOL_REVIEW.md`。
 - 模型服务可通过 MAP 的 OpenAI 兼容 Chat Completions API 配置；具体地址、密钥和模型以 MAP 官方说明及账户可用模型列表为准。
 - 已增加独立的 Agent 库存 HTTP 接口，只有配置 `AGENT_API_TOKEN` 才会启动；支持库存查询和存取事件上报，不含开门路由。尚未与真实 Pineacam 板端完成网络联调。跨 Wi-Fi 开发可用 Tailscale（CAM 与电脑需加入同一 tailnet），临时公网 HTTPS 隧道可用于联调；长期云端中继尚未实现。
 - 软件不能自动判断物品是否真的离柜。当前流程由用户点击“确认取出”后更新库存；任务计时、柜门状态和照片记录也须按软件模拟或本机环境理解。

@@ -24,7 +24,8 @@ from urllib.request import Request, urlopen
 
 from audio import Microphone, transcribe_wav_bytes
 from vision import vision
-from protocol import ACK, CONTROL, KEEP, QUERY, STATUS, build_frame, validate_reply
+from protocol import (ACK, CONTROL, ESP32_ACK, ESP32_IDF61_PROTOCOL, KEEP, LED_OFF, LED_ON,
+                         PINEA_PROTOCOL, QUERY, STATUS, build_frame, validate_reply)
 from pineacam_api import PineaChatCompletions, PineaModelConfig
 from face_memory import FaceMemory
 from habit_memory import HabitConflictError, HabitMemory
@@ -117,17 +118,21 @@ class SimulatedHardwareAdapter(HardwareAdapter):
 
 
 class SerialHardwareAdapter(HardwareAdapter):
-    """松果实验台 7 字节协议：控制回 ACK，查询回 STATUS。"""
+    """串口适配器：候选状态协议或 ESP-IDF 6.1 控制专用协议。"""
 
-    def __init__(self, port: str, baud: int, doors: dict[int, bool | None]):
+    def __init__(self, port: str, baud: int, doors: dict[int, bool | None], protocol_name: str = PINEA_PROTOCOL):
         self.serial = None
+        if protocol_name not in {PINEA_PROTOCOL, ESP32_IDF61_PROTOCOL}:
+            raise ValueError(f"不支持的 SERIAL_PROTOCOL：{protocol_name}")
+        self.protocol_name = protocol_name
+        self.supports_status = protocol_name == PINEA_PROTOCOL
         self.connection_error: str | None = None
         self.doors = doors
         self._io_lock = threading.RLock()
         self.port = port
         self.baud = baud
         self.last_check: dict[str, Any] = {
-            "protocol_version": "pinea-7byte-v1", "slot": None, "port": port, "baud": baud,
+            "protocol_version": self.protocol_name, "slot": None, "port": port, "baud": baud,
             "sent_frame": None, "received_frame": None, "ack_frame": None, "status_frame": None,
             "ack_valid": None, "status_valid": None, "door_sensor_status": "未知",
             "error_reason": "尚未收到有效设备回包",
@@ -153,7 +158,7 @@ class SerialHardwareAdapter(HardwareAdapter):
     def _exchange(self, request: bytes, expected_kind: int, slot: int) -> tuple[bytes, Any]:
         packet = b""
         self.last_check = {
-            "protocol_version": "pinea-7byte-v1", "slot": slot, "port": self.port, "baud": self.baud,
+            "protocol_version": self.protocol_name, "slot": slot, "port": self.port, "baud": self.baud,
             "sent_frame": self._hex(request), "received_frame": None, "ack_frame": None,
             "status_frame": None, "ack_valid": None, "status_valid": None,
             "door_sensor_status": "未知", "error_reason": "等待设备回包",
@@ -186,9 +191,9 @@ class SerialHardwareAdapter(HardwareAdapter):
                 raise ValueError("STATUS 未提供有效门磁状态，门状态未知")
             self.last_check.update({
                 "received_frame": self._hex(packet),
-                "ack_frame": self._hex(packet) if expected_kind == ACK else None,
+                "ack_frame": self._hex(packet) if expected_kind in (ACK, ESP32_ACK) else None,
                 "status_frame": self._hex(packet) if expected_kind == STATUS else None,
-                "ack_valid": True if expected_kind == ACK else None,
+                "ack_valid": True if expected_kind in (ACK, ESP32_ACK) else None,
                 "status_valid": True if expected_kind == STATUS else None,
                 "door_sensor_status": ("开" if reply.door else "关") if expected_kind == STATUS else "未知",
                 "error_reason": "",
@@ -198,21 +203,40 @@ class SerialHardwareAdapter(HardwareAdapter):
             self.doors[slot] = None
             self.last_check.update({
                 "received_frame": self._hex(packet) if packet else None,
-                "ack_frame": self._hex(packet) if expected_kind == ACK and packet else None,
+                "ack_frame": self._hex(packet) if expected_kind in (ACK, ESP32_ACK) and packet else None,
                 "status_frame": self._hex(packet) if expected_kind == STATUS and packet else None,
-                "ack_valid": False if expected_kind == ACK else None,
+                "ack_valid": False if expected_kind in (ACK, ESP32_ACK) else None,
                 "status_valid": False if expected_kind == STATUS else None,
                 "door_sensor_status": "未知", "error_reason": str(exc),
             })
             raise
 
     def _query(self, slot: int) -> dict[str, Any]:
+        if not self.supports_status:
+            # ESP-IDF 6.1 固件当前没有 QUERY/STATUS。查询必须保持只读，不能
+            # 用控制帧替代查询，也不能把上一次控制 ACK 当成门磁状态。
+            with self._io_lock:
+                self.doors[slot] = None
+                self.last_check = {
+                    "protocol_version": self.protocol_name, "slot": slot,
+                    "port": self.port, "baud": self.baud,
+                    "sent_frame": None, "received_frame": None,
+                    "ack_frame": None, "status_frame": None,
+                    "ack_valid": None, "status_valid": False,
+                    "door_sensor_status": "未知",
+                    "error_reason": "ESP-IDF 6.1 固件未实现 QUERY/STATUS 或门磁，查询未发送控制帧",
+                }
+                return {"slot": slot, "open": None, "hardware": "serial",
+                        "protocol": self.protocol_name, "port": self.port, "baud": self.baud,
+                        "sent_frame": None, "status_frame": None, "ack_frame": None,
+                        "confirmed": False, "status_valid": False,
+                        "error_reason": self.last_check["error_reason"]}
         with self._io_lock:
             request = build_frame(QUERY, slot, 0, 0)
             reply_packet, reply = self._exchange(request, STATUS, slot)
             self.doors[slot] = bool(reply.door)
             return {"slot": slot, "open": bool(reply.door), "hardware": "serial",
-                    "protocol": "pinea-7byte-v1", "port": self.port, "baud": self.baud,
+                    "protocol": self.protocol_name, "port": self.port, "baud": self.baud,
                     "sent_frame": self._hex(request), "status_frame": self._hex(reply_packet),
                     "ack_frame": None, "confirmed": True}
 
@@ -221,6 +245,26 @@ class SerialHardwareAdapter(HardwareAdapter):
 
     def _control(self, slot: int, door: int) -> dict[str, Any]:
         with self._io_lock:
+            if not self.supports_status:
+                # 这份固件的灯字段参与 CRC，实际灯光跟随动作；不要使用 KEEP。
+                request = build_frame(CONTROL, slot, door, LED_ON if door else LED_OFF)
+                ack_packet = b""
+                ack_packet, _ = self._exchange(request, ESP32_ACK, slot)
+                self.doors[slot] = None
+                reason = "收到 AA 控制应答，但 ESP-IDF 6.1 固件未提供门磁 STATUS，实际门状态未知"
+                self.last_check.update({
+                    "sent_frame": self._hex(request), "received_frame": self._hex(ack_packet),
+                    "ack_frame": self._hex(ack_packet), "status_frame": None,
+                    "ack_valid": True, "status_valid": False,
+                    "door_sensor_status": "未知", "error_reason": reason,
+                })
+                return {"slot": slot, "open": None, "hardware": "serial",
+                        "protocol": self.protocol_name, "port": self.port, "baud": self.baud,
+                        "sent_frame": self._hex(request), "ack_frame": self._hex(ack_packet),
+                        "status_frame": None, "confirmed": False,
+                        "command_accepted": True, "status_valid": False,
+                        "error_reason": reason}
+
             before = self._query(slot)
             request = build_frame(CONTROL, slot, door, KEEP)
             ack_packet = b""
@@ -297,7 +341,8 @@ class LockerApp:
         if mode == "serial":
             self.doors = {slot: None for slot in range(1, 5)}
             self.hardware: HardwareAdapter = SerialHardwareAdapter(
-                os.getenv("SERIAL_PORT", "COM3"), int(os.getenv("SERIAL_BAUD", "115200")), self.doors
+                os.getenv("SERIAL_PORT", "COM3"), int(os.getenv("SERIAL_BAUD", "115200")), self.doors,
+                os.getenv("SERIAL_PROTOCOL", PINEA_PROTOCOL).strip() or PINEA_PROTOCOL
             )
         else:
             self.hardware = SimulatedHardwareAdapter(self.doors)
@@ -521,7 +566,7 @@ class LockerApp:
                 task_rows.append(row)
             return {
                 "hardware_mode": "serial" if isinstance(self.hardware, SerialHardwareAdapter) else "sim",
-                "protocol": "pinea-7byte-v1",
+                "protocol": getattr(self.hardware, "protocol_name", PINEA_PROTOCOL),
                 "semantic_mode": "model-api" if self.semantic_model else "offline-rules",
                 "serial_port": getattr(self.hardware, "port", None),
                 "serial_baud": getattr(self.hardware, "baud", None),
@@ -544,7 +589,7 @@ class LockerApp:
         with self.lock:
             status_code = {slot: 255 if opened is None else int(opened) for slot, opened in self.doors.items()}
             return {
-                "protocol": "pinea-7byte-v1",
+                "protocol": getattr(self.hardware, "protocol_name", PINEA_PROTOCOL),
                 "hardware_mode": "serial" if isinstance(self.hardware, SerialHardwareAdapter) else "sim",
                 "hardware_check": self.hardware.diagnostics(),
                 "doors": {str(slot): {"box_id": slot, "status": code, "open": None if code == 255 else bool(code)}
@@ -1015,6 +1060,36 @@ class LockerApp:
                 door_result: dict[str, Any] = {"slot": slot, "open": None, "status": "unknown",
                                                "message": "门状态未知"}
                 blocked = self._open_block_reason(slot)
+                if isinstance(self.hardware, SerialHardwareAdapter) and not self.hardware.supports_status:
+                    if blocked:
+                        door_result.update({"status": "blocked", "message": blocked})
+                    else:
+                        try:
+                            opened = self.command(f"打开{slot}号门", offline_only=True, match_habits=False)
+                            hardware = opened.get("hardware", {})
+                            if hardware.get("command_accepted"):
+                                door_result.update({
+                                    "open": None,
+                                    "status": "command_accepted",
+                                    "message": opened.get("reply", f"已发送{slot}号门开门指令，但实际状态未知。"),
+                                    "hardware": hardware,
+                                })
+                            else:
+                                door_result.update({
+                                    "open": None,
+                                    "status": "unknown",
+                                    "message": opened.get("reply", f"{slot}号门状态未知。"),
+                                    "hardware": hardware,
+                                })
+                        except Exception as exc:
+                            self.doors[slot] = None
+                            door_result.update({"open": None, "status": "unknown",
+                                                "message": f"{slot}号门控制失败，实际状态未知：{exc}"})
+                    response["doors"].append(door_result)
+                    self.agent_request_receipts[event_id]["response"] = dict(response)
+                    self.agent_request_receipts[event_id]["recorded_at"] = self._timestamp()
+                    self._persist_state()
+                    continue
                 try:
                     queried = self.hardware.query_door(slot)
                     actual = queried.get("open")
@@ -1054,8 +1129,12 @@ class LockerApp:
             response["completed"] = True
             opened_slots = [str(row["slot"]) for row in response["doors"]
                             if row["status"] in {"opened", "already_open"}]
-            other_count = len(response["doors"]) - len(opened_slots)
-            summary = f"已核验{len(response['doors'])}个柜格；门磁确认打开：{'、'.join(opened_slots) + '号' if opened_slots else '无'}。"
+            accepted_slots = [str(row["slot"]) for row in response["doors"]
+                              if row["status"] == "command_accepted"]
+            other_count = len(response["doors"]) - len(opened_slots) - len(accepted_slots)
+            summary = f"已处理{len(response['doors'])}个柜格；门磁确认打开：{'、'.join(opened_slots) + '号' if opened_slots else '无'}。"
+            if accepted_slots:
+                summary += f"已收到固件应答但没有门磁确认：{'、'.join(accepted_slots)}号。"
             if other_count:
                 summary += f"另有{other_count}个柜格受阻、状态不符或未知，请查看逐格结果。"
             response["message"] = summary + "开门不会减少库存；请在物品实际取出后再点击“确认取出”。"
@@ -1109,16 +1188,21 @@ class LockerApp:
                 slot = result["slot"]
                 try:
                     hardware = self.hardware.query_door(slot)
-                    if type(hardware.get("open")) is not bool:
-                        raise RuntimeError("没有收到有效门磁状态，门状态未知")
-                except Exception:
+                except Exception as exc:
                     self.doors[slot] = None
+                    self._observe_door(slot, None)
+                    result["reply"] = f"{slot}号门状态未知，本次只查询，没有执行开门或关门：{exc}"
+                    result["hardware"] = self.hardware.diagnostics()
                     self._persist_state()
-                    raise
-                self._observe_door(slot, hardware["open"])
-                result["reply"] = f"{slot}号门目前{'开着' if hardware['open'] else '关着'}，本次只查询，门没有动作。"
-                result["hardware"] = hardware
-                self._persist_state()
+                else:
+                    result["hardware"] = hardware
+                    if type(hardware.get("open")) is bool:
+                        self._observe_door(slot, hardware["open"])
+                        result["reply"] = f"{slot}号门目前{'开着' if hardware['open'] else '关着'}，本次只查询，门没有动作。"
+                    else:
+                        self._observe_door(slot, None)
+                        result["reply"] = f"{slot}号门状态未知，本次只查询，没有执行开门或关门。"
+                    self._persist_state()
             elif intent == "open_door":
                 slot = result["slot"]
                 blocked = self._open_block_reason(slot)
@@ -1130,48 +1214,70 @@ class LockerApp:
                     self.door_expected[slot] = True
                     try:
                         hardware = self.hardware.open_door(slot)
-                        if type(hardware.get("open")) is not bool:
-                            raise RuntimeError("没有收到有效门磁状态，门状态未知")
-                    except Exception:
+                    except Exception as exc:
                         self.doors[slot] = None
+                        self._observe_door(slot, None)
+                        result["reply"] = f"打开{slot}号门失败，门状态未知：{exc}"
+                        result["hardware"] = self.hardware.diagnostics()
+                        self.log("open_door_error", result["reply"], slot=slot)
                         self._persist_state()
-                        raise
-                    baseline = hardware.get("previous_open", previous_state)
-                    changed = baseline is False and hardware["open"] is True
-                    self._observe_door(slot, hardware["open"])
-                    if changed:
-                        self.action_count += 1
-                    if hardware.get("confirmed", True):
-                        result["reply"] = f"已确认打开{slot}号门；开门不代表物品已取走。"
                     else:
-                        result["reply"] = f"开门指令已发送，但门磁反馈为{'开' if hardware['open'] else '关'}，与目标不符，请检查。"
-                    result["hardware"] = hardware
-                    self.log("open_door", result["reply"], slot=slot)
-                    self._persist_state()
+                        door_open = hardware.get("open")
+                        if type(door_open) is bool:
+                            baseline = hardware.get("previous_open", previous_state)
+                            changed = baseline is False and door_open is True
+                            self._observe_door(slot, door_open)
+                            if changed:
+                                self.action_count += 1
+                            if hardware.get("confirmed", True):
+                                result["reply"] = f"已确认打开{slot}号门；开门不代表物品已取走。"
+                            else:
+                                result["reply"] = f"开门指令已发送，但门磁反馈为{'开' if door_open else '关'}，与目标不符，请检查。"
+                        elif hardware.get("command_accepted"):
+                            self._observe_door(slot, None)
+                            self.action_count += 1
+                            result["reply"] = f"已发送打开{slot}号门并收到固件 AA 应答；当前没有门磁 STATUS，实际门状态未知。开门不代表物品已取走。"
+                        else:
+                            self._observe_door(slot, None)
+                            result["reply"] = f"打开{slot}号门后未能确认实际门状态，请检查。"
+                        result["hardware"] = hardware
+                        self.log("open_door", result["reply"], slot=slot)
+                        self._persist_state()
             elif intent == "close_door":
                 slot = result["slot"]
                 previous_state = self.doors[slot]
                 self.door_expected[slot] = False
                 try:
                     hardware = self.hardware.close_door(slot)
-                    if type(hardware.get("open")) is not bool:
-                        raise RuntimeError("没有收到有效门磁状态，门状态未知")
-                except Exception:
+                except Exception as exc:
                     self.doors[slot] = None
+                    self._observe_door(slot, None)
+                    result["reply"] = f"关闭{slot}号门失败，门状态未知：{exc}"
+                    result["hardware"] = self.hardware.diagnostics()
+                    self.log("close_door_error", result["reply"], slot=slot)
                     self._persist_state()
-                    raise
-                baseline = hardware.get("previous_open", previous_state)
-                changed = baseline is True and hardware["open"] is False
-                self._observe_door(slot, hardware["open"])
-                if changed:
-                    self.action_count += 1
-                if hardware.get("confirmed", True):
-                    result["reply"] = f"已确认关闭{slot}号门（门磁已反馈）。"
                 else:
-                    result["reply"] = f"关门指令已发送，但门磁反馈为{'开' if hardware['open'] else '关'}，与目标不符，请检查。"
-                result["hardware"] = hardware
-                self.log("close_door", result["reply"], slot=slot)
-                self._persist_state()
+                    door_open = hardware.get("open")
+                    if type(door_open) is bool:
+                        baseline = hardware.get("previous_open", previous_state)
+                        changed = baseline is True and door_open is False
+                        self._observe_door(slot, door_open)
+                        if changed:
+                            self.action_count += 1
+                        if hardware.get("confirmed", True):
+                            result["reply"] = f"已确认关闭{slot}号门（门磁已反馈）。"
+                        else:
+                            result["reply"] = f"关门指令已发送，但门磁反馈为{'开' if door_open else '关'}，与目标不符，请检查。"
+                    elif hardware.get("command_accepted"):
+                        self._observe_door(slot, None)
+                        self.action_count += 1
+                        result["reply"] = f"已发送关闭{slot}号门并收到固件 AA 应答；当前没有门磁 STATUS，实际门状态未知。"
+                    else:
+                        self._observe_door(slot, None)
+                        result["reply"] = f"关闭{slot}号门后未能确认实际门状态，请检查。"
+                    result["hardware"] = hardware
+                    self.log("close_door", result["reply"], slot=slot)
+                    self._persist_state()
             else:
                 self.log("command", text, intent=intent)
             result["text"] = text

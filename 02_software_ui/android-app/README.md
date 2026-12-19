@@ -73,7 +73,7 @@ app/build/outputs/apk/debug/app-debug.apk
 ## 当前边界
 
 - 本 APK 是手机管理端初版，仍依赖盒端电脑在线。
-- `sim` 表示模拟柜门；切换 `serial` 前必须由 ESP32 固件负责人确认最终协议。
+- `sim` 表示模拟柜门；串口控制模式可使用 `SERIAL_PROTOCOL=esp32-idf61-control-aa-v1` 适配已检查的 ESP-IDF 6.1 固件，但该固件没有 STATUS/门磁，App 看到的门状态仍可能是“未知”。只有固件负责人补齐并确认状态协议后，才能把 `serial` 作为完整实体联调。
 - 跨网络使用需要 HTTPS 或私有 VPN；不要把 8134 端口直接暴露到公网。
 - Token 只保存在手机应用私有设置中，不能写入源码、APK 常量或 GitHub。
 - 取物照片和 30 天清理由盒端后端负责；手机只读取记录，不把照片上传到云端。

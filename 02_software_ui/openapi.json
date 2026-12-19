@@ -1671,6 +1671,7 @@
             "enum": [
               "opened",
               "already_open",
+              "command_accepted",
               "blocked",
               "mismatch",
               "unknown"

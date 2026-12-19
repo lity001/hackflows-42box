@@ -67,11 +67,23 @@ PowerShell 如果不允许激活脚本，可以直接用 `.venv\Scripts\python.e
 - 读取门磁反馈
 - 查询或控制指示灯
 
-主软件当前按个人实验程序 `04_personal_pc_environment/pinea_cam_door_lab/cabinet.py` 的 7 字节协议实现，协议模块位于 `protocol.py`：`FE EF 类型 格号 门 灯 CRC8`，CRC-8 多项式 `0x07`；类型 `01` 控制、`02` 查询、`81` ACK、`82` STATUS；`FF` 表示保持。控制后校验 ACK，再查询 STATUS；门磁状态只有收到有效 STATUS 后才作为实体状态。串口模式示例：`HARDWARE_MODE=serial`、`SERIAL_PORT=COM3`、`SERIAL_BAUD=115200`（请按实际设备修改）。
+主软件当前的 `pinea-7byte-v1` 串口适配器按个人实验程序的 7 字节协议工作：`FE EF 类型 格号 门 灯 CRC8`，CRC-8 多项式 `0x07`；类型 `01` 控制、`02` 查询、`81` ACK、`82` STATUS；`FF` 表示保持。控制后校验 ACK，再查询 STATUS；门磁状态只有收到有效 STATUS 后才作为实体状态。串口模式示例：`HARDWARE_MODE=serial`、`SERIAL_PORT=COM3`、`SERIAL_BAUD=115200`（请按实际设备修改）。队友提供的 ESP-IDF 6.1.0 工程目前只返回 `AA` 控制应答，没有实现 `02/81/82` 或门磁，不能直接套用此适配器；详见 `../03_serial_protocol/ESP32_IDF61_PROTOCOL_REVIEW.md`。
 
-仓库 `edge_pineacam_brain/uart_bridge.py` 目前另有 8 字节命令格式 `FE EF 04 格号 门 灯色 闪烁 求和校验`，它没有查询、ACK 或 STATUS 收发。两种格式长度、字段和校验均不同，不能混用。个人实验程序中的虚拟板只能证明软件模拟回包逻辑，不能证明实体 ESP32 固件采用 7 字节协议。连接实体柜前，需用 ESP32 固件/硬件实测确认帧格式、串口参数、门磁状态字段，以及 ACK 是否只代表收到了命令。
+仓库 `edge_pineacam_brain/uart_bridge.py` 目前另有 8 字节命令格式 `FE EF 04 格号 门 灯色 闪烁 求和校验`，它没有查询、ACK 或 STATUS 收发；它与 7 字节协议不能混用。现在已经检查到一份 ESP-IDF 6.1.0 工程：它使用 7 字节格式但应答类型为 `AA`，同样没有 STATUS/门磁。源码检查不等于实体联调，仍需烧录到目标板后记录真实串口回包，并由固件负责人确认是否补充门磁状态。
 
 串口联调时依次检查每个柜格的查询、开门、关门。页面“柜格状态”下方显示协议版本、端口、波特率、发送帧、接收帧、ACK 是否有效、STATUS 是否有效、门磁状态和错误原因；串口超时、CRC/类型/格号校验失败或门磁字段无效时，门状态必须回到“未知”。“串口模式”仅代表选择了串口适配器；只有看到有效 STATUS 回包才能说明本次通信收到格式有效的状态，仍不等于固件协议已最终验收。
+
+已在软件中加入 ESP-IDF 6.1 控制专用适配器，但必须显式选择，不能误用旧协议：
+
+```powershell
+$env:HARDWARE_MODE = "serial"
+$env:SERIAL_PROTOCOL = "esp32-idf61-control-aa-v1"
+$env:SERIAL_PORT = "COM3"
+$env:SERIAL_BAUD = "115200"
+python backend.py
+```
+
+这个模式只在用户明确要求开门或关门时发送 `FE EF 01 ...` 控制帧，并校验 `FE EF AA ...` 回包；查询操作不发送控制帧。因为当前固件没有 STATUS/门磁，页面会把门状态显示为“未知”，并把“收到 AA 应答”和“实际门状态”分开显示。它不能证明门已到位，也不能检测物品是否取走。要显示实际开/关状态，仍需固件增加门磁和 STATUS 回包后再联调。
 
 ## 松果实验台 API 兼容
 
@@ -276,4 +288,4 @@ D:\HackFlows\05-Python环境\Scripts\python.exe backend.py
 
 当前电脑若未安装 Android SDK，可在 GitHub Actions 运行 `Build Android debug APK`，下载 `smart-locker-debug-apk` artifact。APK 当前是管理端初版，真实松果 CAM、ESP32、门磁和摄像头仍需现场联调。
 
-已上传的 Debug APK：[`app-debug.apk`](https://github.com/lity001/hackflows-smart-ai-locker/releases/tag/v0.1.1-ui)。该版本按参考图重做手机首页，并使用用户提供的右侧 42 / 42BOX 标志作为 APK 应用图标。安装前请先启动盒端后端，并在 App 的“设置”中填写盒端地址和 `AGENT_API_TOKEN`。
+已上传的 Debug APK：[`app-debug.apk`](https://github.com/lity001/hackflows-smart-ai-locker/releases/tag/v0.1.2-42box)。该版本按参考图重做手机首页，并使用用户提供的右侧 42 / 42BOX 标志作为 APK 应用图标。安装前请先启动盒端后端，并在 App 的“设置”中填写盒端地址和 `AGENT_API_TOKEN`。
