@@ -275,3 +275,5 @@ D:\HackFlows\05-Python环境\Scripts\python.exe backend.py
 原生 Android 工程位于 `android-app/`，手机作为管理端连接盒端 `8134/agent/*` 接口，携带 `AGENT_API_TOKEN`；手机不直接连接 ESP32，日常语音仍由盒端完成。工程说明见 [`android-app/README.md`](android-app/README.md)。
 
 当前电脑若未安装 Android SDK，可在 GitHub Actions 运行 `Build Android debug APK`，下载 `smart-locker-debug-apk` artifact。APK 当前是管理端初版，真实松果 CAM、ESP32、门磁和摄像头仍需现场联调。
+
+已上传的 Debug APK：[`app-debug.apk`](https://github.com/lity001/hackflows-smart-ai-locker/releases/tag/v0.1.0-debug)。安装前请先启动盒端后端，并在 App 的“设置”中填写盒端地址和 `AGENT_API_TOKEN`。
