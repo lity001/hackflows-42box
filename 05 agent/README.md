@@ -4,6 +4,8 @@ An O5 Harness extension for voice-guided cabinet inventory. The Windows PC hosts
 
 ## Interaction
 
+Start every sentence you want the agent to handle with `松果仔`. Sentences without this wake word are ignored, including later sentences in the same utterance.
+
 1. Start an O5 Harness voice session with the board's session control.
 2. Say whether this is an `in` (put away) or `out` (take out) operation.
 3. Before allowing an item to be placed or removed, the agent visually counts the contents of the opened box and compares them with the shared inventory. It pauses for clarification if the view is unclear or the counts disagree.
