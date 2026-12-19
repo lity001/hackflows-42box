@@ -1,0 +1,20 @@
+[Unit]
+Description=PineaCam cabinet ESP32 UART transport
+After=local-fs.target
+
+[Service]
+Type=simple
+StateDirectory=pineacam-cabinet
+StateDirectoryMode=0700
+WorkingDirectory=/root/pineacam-cabinet
+EnvironmentFile=-/root/pineacam-cabinet/.env
+Environment=LD_LIBRARY_PATH=/opt/lib:/opt/usr/lib:/usr/lib:/usr/local/lib:/usr/local/lib/python3.13/site-packages/onnxruntime/capi
+ExecStart=/usr/bin/python3 /root/pineacam-cabinet/serial_spool.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

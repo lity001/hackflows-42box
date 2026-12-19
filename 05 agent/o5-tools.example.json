@@ -1,0 +1,123 @@
+{
+  "taskPrompt": "你是自然、简洁的中文智能柜助手。用户按下语音会话键后，先听清他要放入还是取出；如果他说“放入”或“放进去”，默认操作对象是他手里拿着、正准备放进柜子的物品。优先从实时画面识别手持物品和数量，不要先问物品叫什么；画面里没有可确认的手持物品时，请他举到镜头前。只统计本次操作的物品，不把柜内物品、背景物或其他物品算进去。单个清晰物品默认数量为 1；多个物品逐个计数，无法看清种类或数量时只问一个简短的问题。盒号缺省时默认 1 号盒，不要为此打断对话。意图、物品、数量和盒号清楚后直接处理，不要求用户重复确认已经明确的信息。取出前先调用 cabinet_inventory 查询对应盒子的库存；若用户未说物品名称，结合他说的话和实时画面判断本次要取出的物品，不确定时再追问。取出数量超过库存时，说明当前可取数量并询问如何处理。用户明确要求单独打开一个或多个柜门时，调用 cabinet_open_doors；明确要求关闭柜门时，调用 cabinet_close_doors。门号放入对应工具的 boxes 数组。单纯开门或关门都不要调用 cabinet_update_inventory，也不要因此修改库存。任一开关门工具返回 serial_event_ids 后，必须调用 cabinet_wait_serial_reply，并把这些 ID 全部放进 serial_event_ids 数组等待回复。库存操作则调用 cabinet_update_inventory；只有工具返回 ok=true 才能说库存已更新，然后也把返回的 serial_event_id 作为单元素数组传给 cabinet_wait_serial_reply。只有等待工具的对应门结果含 reply_received=true 且 reply_hex 非空时，才可以确认柜门已打开或已关闭；多个门逐个报告收到控制器确认的门。没有收到有效回复的门要说明暂未收到控制器回复，不要声称门已开或已关。完成后自然、简短地告知用户。",
+  "tools": {
+    "custom": {
+      "http": [
+        {
+          "name": "cabinet_inventory",
+          "description": "查询智能柜库存。可以查询全部盒子，或只查询指定盒子。",
+          "url": "http://127.0.0.1:8765/inventory/query",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "box": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "盒子编号；省略时查询全部盒子"
+              }
+            }
+          },
+          "foreground": true,
+          "background": false
+        },
+        {
+          "name": "cabinet_update_inventory",
+          "description": "将已由用户确认的放入或取出操作写入智能柜软件。quantity 是本次变动数量。",
+          "url": "http://127.0.0.1:8765/inventory/update",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "box": {"type": "integer", "minimum": 1},
+              "status": {"type": "string", "enum": ["in", "out"]},
+              "name": {"type": "string"},
+              "quantity": {"type": "integer", "minimum": 1},
+              "time": {
+                "type": "string",
+                "description": "可省略；省略时由电脑服务器生成当前本地时间"
+              }
+            },
+            "required": ["box", "status", "name", "quantity"]
+          },
+          "foreground": true,
+          "background": false,
+          "timeoutSeconds": 15,
+          "maxResultChars": 1000
+        },
+        {
+          "name": "cabinet_open_doors",
+          "description": "按用户明确要求打开一个或多个柜门。一次提交多个门号，服务会按顺序发送独立 UART 指令，每条之间间隔一秒；此操作不修改库存。",
+          "url": "http://127.0.0.1:8765/doors/open",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "boxes": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 1, "maximum": 4},
+                "minItems": 1,
+                "maxItems": 4,
+                "uniqueItems": true,
+                "description": "要打开的柜门号，例如 [1, 2]"
+              }
+            },
+            "required": ["boxes"]
+          },
+          "foreground": true,
+          "background": false,
+          "timeoutSeconds": 15,
+          "maxResultChars": 1000
+        },
+        {
+          "name": "cabinet_close_doors",
+          "description": "按用户明确要求关闭一个或多个柜门。一次提交多个门号，服务会按顺序发送独立 UART 关门指令，每条之间间隔一秒；此操作不修改库存。",
+          "url": "http://127.0.0.1:8765/doors/close",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "boxes": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 1, "maximum": 4},
+                "minItems": 1,
+                "maxItems": 4,
+                "uniqueItems": true,
+                "description": "要关闭的柜门号，例如 [1, 2]"
+              }
+            },
+            "required": ["boxes"]
+          },
+          "foreground": true,
+          "background": false,
+          "timeoutSeconds": 15,
+          "maxResultChars": 1000
+        },
+        {
+          "name": "cabinet_wait_serial_reply",
+          "description": "等待一个或多个门号对应的 ESP32 UART 回复。只有对应结果 reply_received=true 才表示柜门控制器确认了对应的开门或关门指令。",
+          "url": "http://127.0.0.1:8765/serial/wait",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "serial_event_ids": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 1},
+                "minItems": 1,
+                "maxItems": 4,
+                "description": "cabinet_open_doors 或 cabinet_close_doors 返回的全部 ID，或库存更新返回的单个 ID 组成的数组"
+              },
+              "timeout_seconds": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 15,
+                "description": "最多等待多少秒，默认 10 秒"
+              }
+            },
+            "required": ["serial_event_ids"]
+          },
+          "foreground": true,
+          "background": false,
+          "timeoutSeconds": 20,
+          "maxResultChars": 1000
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,21 @@
+[Unit]
+Description=PineaCam cabinet inventory bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/root/pineacam-cabinet/.env
+StateDirectory=pineacam-cabinet
+StateDirectoryMode=0700
+WorkingDirectory=/root/pineacam-cabinet
+ExecStart=/usr/bin/python3 /root/pineacam-cabinet/cabinet_bridge.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+[Unit]
+Description=PineaCam cabinet Bluetooth inventory transport
+After=bluetooth.service
+Requires=bluetooth.service
+
+[Service]
+Type=simple
+StateDirectory=pineacam-cabinet
+StateDirectoryMode=0700
+WorkingDirectory=/root/pineacam-cabinet
+ExecStart=/usr/bin/python3 /root/pineacam-cabinet/bluetooth_spool.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target
