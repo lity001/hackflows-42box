@@ -8,10 +8,13 @@ import os
 import time
 import urllib.parse
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+import mindbox
 
 
 def default_db_path() -> str:
@@ -73,6 +76,12 @@ def connect_db() -> sqlite3.Connection:
         connection.execute("ALTER TABLE serial_outbox ADD COLUMN failed_at TEXT")
     if "failure_reason" not in columns:
         connection.execute("ALTER TABLE serial_outbox ADD COLUMN failure_reason TEXT")
+    if "available_at" not in columns:
+        connection.execute(
+            "ALTER TABLE serial_outbox ADD COLUMN available_at REAL NOT NULL DEFAULT 0"
+        )
+    if "auto_close_box" not in columns:
+        connection.execute("ALTER TABLE serial_outbox ADD COLUMN auto_close_box INTEGER")
     if "bluetooth_outbox" in tables and "serial_outbox" in tables:
         connection.execute(
             """
@@ -81,11 +90,12 @@ def connect_db() -> sqlite3.Connection:
             """
         )
         connection.execute("DROP TABLE bluetooth_outbox")
+    mindbox.ensure_schema(connection)
     return connection
 
 
 def list_inventory(box: int | None) -> list[dict[str, Any]]:
-    with connect_db() as connection:
+    with closing(connect_db()) as connection, connection:
         if box is None:
             rows = connection.execute(
                 "SELECT box, name, quantity, time FROM inventory ORDER BY box, name"
@@ -99,6 +109,21 @@ def list_inventory(box: int | None) -> list[dict[str, Any]]:
         return [dict(row) for row in rows]
 
 
+AUTO_CLOSE_SECONDS = 10
+
+
+def cancel_pending_auto_close(
+    connection: sqlite3.Connection,
+    box: int,
+    event_time: str,
+) -> None:
+    connection.execute(
+        "UPDATE serial_outbox SET failed_at = ?, failure_reason = ? "
+        "WHERE auto_close_box = ? AND delivered_at IS NULL AND failed_at IS NULL",
+        (event_time, "Cancelled by a newer door command", box),
+    )
+
+
 def update_inventory(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     box = positive_int(payload.get("box"), "box")
     if box > 4:
@@ -107,8 +132,14 @@ def update_inventory(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     status = payload.get("status")
     name = payload.get("name")
     event_time = payload.get("time")
+    open_door = payload.get("open_door", True)
+    observed = payload.get("observed", False)
     if status not in ("in", "out"):
         raise ValueError("status must be 'in' or 'out'")
+    if not isinstance(open_door, bool):
+        raise ValueError("open_door must be a boolean")
+    if not isinstance(observed, bool):
+        raise ValueError("observed must be a boolean")
     if not isinstance(name, str) or not name.strip() or len(name) > 120:
         raise ValueError("name must be a non-empty string of at most 120 characters")
     if event_time is None:
@@ -124,7 +155,7 @@ def update_inventory(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             raise ValueError("time must use YYYY-MM-DD HH:mm:ss") from exc
 
     name = name.strip()
-    with connect_db() as connection:
+    with closing(connect_db()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute(
             "SELECT quantity FROM inventory WHERE box = ? AND name = ?",
@@ -154,26 +185,43 @@ def update_inventory(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
                 """,
                 (box, name, remaining, event_time),
             )
-        event = {
-            "box": box,
-            "status": status,
-            "name": name,
-            "quantity": quantity,
-            "time": event_time,
-        }
-        cursor = connection.execute(
-            "INSERT INTO serial_outbox (payload, created_at) VALUES (?, ?)",
-            (json.dumps(event, ensure_ascii=False), event_time),
+        event_id = None
+        if open_door:
+            cancel_pending_auto_close(connection, box, event_time)
+            event = {
+                "box": box,
+                "status": status,
+                "name": name,
+                "quantity": quantity,
+                "time": event_time,
+            }
+            cursor = connection.execute(
+                "INSERT INTO serial_outbox (payload, created_at) VALUES (?, ?)",
+                (json.dumps(event, ensure_ascii=False), event_time),
+            )
+            event_id = cursor.lastrowid
+        mindbox.apply_inventory_event(
+            connection,
+            box,
+            name,
+            status,
+            quantity,
+            remaining,
+            event_time,
+            open_door,
+            observed,
         )
-        event_id = cursor.lastrowid
-    return 200, {
+
+    result = {
         "ok": True,
         "box": box,
         "name": name,
         "quantity": remaining,
-        "serial": "queued",
-        "serial_event_id": event_id,
+        "serial": "queued" if event_id is not None else "not_queued",
     }
+    if event_id is not None:
+        result["serial_event_id"] = event_id
+    return 200, result
 
 
 def queue_door_events(boxes: Any, action: str) -> list[int]:
@@ -191,9 +239,10 @@ def queue_door_events(boxes: Any, action: str) -> list[int]:
 
     created_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
     event_ids = []
-    with connect_db() as connection:
+    with closing(connect_db()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         for box in boxes:
+            cancel_pending_auto_close(connection, box, created_at)
             event = {"action": action, "box": box}
             cursor = connection.execute(
                 "INSERT INTO serial_outbox (payload, created_at) VALUES (?, ?)",
@@ -208,30 +257,86 @@ def queue_door_open_events(boxes: Any) -> list[int]:
 
 
 def next_serial_event() -> tuple[int, str] | None:
-    with connect_db() as connection:
+    with closing(connect_db()) as connection, connection:
         row = connection.execute(
             "SELECT id, payload FROM serial_outbox "
             "WHERE delivered_at IS NULL AND failed_at IS NULL "
-            "ORDER BY id LIMIT 1"
+            "AND available_at <= ? "
+            "ORDER BY id LIMIT 1",
+            (time.time(),),
         ).fetchone()
         return (row["id"], row["payload"]) if row else None
 
 
-def mark_serial_event_delivered(event_id: int, reply_hex: str | None = None) -> None:
-    with connect_db() as connection:
-        connection.execute(
-            "UPDATE serial_outbox SET delivered_at = ?, reply_hex = ? "
-            "WHERE id = ? AND delivered_at IS NULL",
+def mark_serial_event_delivered(event_id: int) -> None:
+    with closing(connect_db()) as connection, connection:
+        row = connection.execute(
+            "SELECT payload FROM serial_outbox "
+            "WHERE id = ? AND delivered_at IS NULL AND failed_at IS NULL",
+            (event_id,),
+        ).fetchone()
+        if row is None:
+            return
+        cursor = connection.execute(
+            "UPDATE serial_outbox SET delivered_at = ? "
+            "WHERE id = ? AND delivered_at IS NULL AND failed_at IS NULL",
             (
                 datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S"),
-                reply_hex,
                 event_id,
+            ),
+        )
+        if cursor.rowcount != 1:
+            return
+        try:
+            event = json.loads(row["payload"])
+        except (TypeError, json.JSONDecodeError):
+            return
+        if not isinstance(event, dict) or event.get("action", "open_door") not in (
+            "open_door",
+            None,
+        ):
+            return
+        box = event.get("box")
+        if isinstance(box, bool) or not isinstance(box, int) or not 1 <= box <= 4:
+            return
+        created_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        pending_closes = connection.execute(
+            "SELECT payload FROM serial_outbox "
+            "WHERE id > ? AND auto_close_box IS NULL "
+            "AND delivered_at IS NULL AND failed_at IS NULL",
+            (event_id,),
+        ).fetchall()
+        for pending_close in pending_closes:
+            try:
+                queued_event = json.loads(pending_close["payload"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if (
+                isinstance(queued_event, dict)
+                and queued_event.get("action") == "close_door"
+                and queued_event.get("box") == box
+            ):
+                return
+
+        cancel_pending_auto_close(connection, box, created_at)
+        connection.execute(
+            "INSERT INTO serial_outbox "
+            "(payload, created_at, available_at, auto_close_box) "
+            "VALUES (?, ?, ?, ?)",
+            (
+                json.dumps(
+                    {"action": "close_door", "box": box},
+                    ensure_ascii=False,
+                ),
+                created_at,
+                time.time() + AUTO_CLOSE_SECONDS,
+                box,
             ),
         )
 
 
 def mark_serial_event_failed(event_id: int, reason: str) -> None:
-    with connect_db() as connection:
+    with closing(connect_db()) as connection, connection:
         connection.execute(
             "UPDATE serial_outbox SET failed_at = ?, failure_reason = ? "
             "WHERE id = ? AND delivered_at IS NULL AND failed_at IS NULL",
@@ -246,9 +351,9 @@ def mark_serial_event_failed(event_id: int, reason: str) -> None:
 def wait_for_serial_event(event_id: int, timeout_seconds: float) -> dict[str, Any]:
     deadline = time.monotonic() + timeout_seconds
     while True:
-        with connect_db() as connection:
+        with closing(connect_db()) as connection, connection:
             row = connection.execute(
-                "SELECT payload, delivered_at, reply_hex, failed_at, failure_reason "
+                "SELECT payload, delivered_at, failed_at, failure_reason "
                 "FROM serial_outbox "
                 "WHERE id = ?",
                 (event_id,),
@@ -263,8 +368,7 @@ def wait_for_serial_event(event_id: int, timeout_seconds: float) -> dict[str, An
                 "serial_event_id": event_id,
                 "box": event.get("box"),
                 "action": event.get("action", "open_door"),
-                "reply_received": bool(row["reply_hex"]),
-                "reply_hex": row["reply_hex"],
+                "command_sent": True,
             }
         if row["failed_at"] is not None:
             return {
@@ -273,7 +377,7 @@ def wait_for_serial_event(event_id: int, timeout_seconds: float) -> dict[str, An
                 "serial_event_id": event_id,
                 "box": event.get("box"),
                 "action": event.get("action", "open_door"),
-                "reply_received": False,
+                "command_sent": False,
                 "error": row["failure_reason"] or "串口控制帧发送失败",
             }
         if time.monotonic() >= deadline:
@@ -283,8 +387,8 @@ def wait_for_serial_event(event_id: int, timeout_seconds: float) -> dict[str, An
                 "serial_event_id": event_id,
                 "box": event.get("box"),
                 "action": event.get("action", "open_door"),
-                "reply_received": False,
-                "error": "等待 ESP32 回复超时",
+                "command_sent": False,
+                "error": "等待 UART 指令发送完成超时",
             }
         time.sleep(0.1)
 
@@ -298,12 +402,12 @@ def wait_for_serial_events(
     for event_id in event_ids:
         remaining = max(0.0, deadline - time.monotonic())
         results.append(wait_for_serial_event(event_id, remaining))
-    all_replied = all(result["reply_received"] for result in results)
+    all_sent = all(result["serial"] == "delivered" for result in results)
     any_pending = any(result["serial"] == "pending" for result in results)
     return {
-        "ok": all_replied,
-        "serial": "delivered" if all_replied else "pending" if any_pending else "failed",
-        "all_replied": all_replied,
+        "ok": all_sent,
+        "serial": "delivered" if all_sent else "pending" if any_pending else "failed",
+        "all_sent": all_sent,
         "results": results,
     }
 
@@ -343,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/health":
-            with connect_db() as connection:
+            with closing(connect_db()) as connection, connection:
                 pending = connection.execute(
                     "SELECT COUNT(*) FROM serial_outbox "
                     "WHERE delivered_at IS NULL AND failed_at IS NULL"
@@ -383,6 +487,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/mindbox/"):
+            if path not in mindbox.ENDPOINTS:
+                self.send_json(404, {"ok": False, "error": "Not found"})
+                return
+            try:
+                payload = self.read_json()
+                status, result = mindbox.handle_request(path, payload)
+                self.send_json(status, result)
+            except ValueError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
+            except sqlite3.Error:
+                self.send_json(
+                    500,
+                    {"ok": False, "error": "Inventory storage error"},
+                )
+            return
         if path not in (
             "/inventory",
             "/inventory/query",
@@ -400,17 +520,12 @@ class Handler(BaseHTTPRequestHandler):
             payload = self.read_json()
             if path == "/serial/ack":
                 event_id = positive_int(payload.get("id"), "id")
-                reply_hex = payload.get("reply_hex")
-                if reply_hex is not None and (
-                    not isinstance(reply_hex, str) or len(reply_hex) > 64
-                ):
-                    raise ValueError("reply_hex must be a short string")
-                mark_serial_event_delivered(event_id, reply_hex)
+                mark_serial_event_delivered(event_id)
                 self.send_json(200, {"ok": True})
                 return
             if path == "/serial/fail":
                 event_id = positive_int(payload.get("id"), "id")
-                reason = payload.get("error", "ESP32 未回复")
+                reason = payload.get("error", "UART 指令发送失败")
                 if not isinstance(reason, str) or not reason.strip():
                     raise ValueError("error must be a non-empty string")
                 mark_serial_event_failed(event_id, reason)

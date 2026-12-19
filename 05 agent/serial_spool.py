@@ -27,13 +27,10 @@ FRAME_INTERVAL_SECONDS = float(os.environ.get("CABINET_SERIAL_FRAME_INTERVAL", "
 CABINET_SERVER_URL = os.environ.get("CABINET_SERVER_URL", "").rstrip("/")
 HEADER = b"\xFE\xEF"
 CONTROL_COMMAND = 0x01
-REPLY_COMMAND = 0xAA
 OPEN_DOOR = 0x01
 CLOSE_DOOR = 0x00
 LED_ON = 0x01
 LED_OFF = 0x00
-REPLY_TIMEOUT_MS = int(os.environ.get("CABINET_SERIAL_REPLY_TIMEOUT_MS", "200"))
-REQUIRE_REPLY = os.environ.get("CABINET_SERIAL_REQUIRE_REPLY", "1") != "0"
 
 
 def next_remote_serial_event() -> tuple[int, str] | None:
@@ -60,13 +57,8 @@ def next_remote_serial_event() -> tuple[int, str] | None:
     return event_id, payload
 
 
-def acknowledge_remote_serial_event(event_id: int, reply: bytes | None) -> None:
-    body = json.dumps(
-        {
-            "id": event_id,
-            "reply_hex": reply.hex(" ").upper() if reply else None,
-        }
-    ).encode("utf-8")
+def acknowledge_remote_serial_event(event_id: int) -> None:
+    body = json.dumps({"id": event_id}).encode("utf-8")
     request = Request(
         urljoin(CABINET_SERVER_URL + "/", "serial/ack"),
         data=body,
@@ -114,18 +106,6 @@ def control_frame(box: int, motor: int = OPEN_DOOR, led: int = LED_ON) -> bytes:
     return HEADER + body + bytes((crc8(body),))
 
 
-def reply_frame(box: int, motor: int, led: int) -> bytes:
-    """Build the ESP32 acknowledgement frame shown in the protocol table."""
-    if not 1 <= box <= 4:
-        raise ValueError("box must be between 1 and 4 for the ESP32 protocol")
-    if motor not in (OPEN_DOOR, CLOSE_DOOR):
-        raise ValueError("motor must be 0 (close) or 1 (open)")
-    if led not in (LED_OFF, LED_ON):
-        raise ValueError("led must be 0 (off) or 1 (on)")
-    body = bytes((REPLY_COMMAND, box, motor, led))
-    return HEADER + body + bytes((crc8(body),))
-
-
 def event_frame(payload: str) -> tuple[bytes, dict[str, Any]]:
     event = json.loads(payload)
     if not isinstance(event, dict):
@@ -142,39 +122,6 @@ def event_frame(payload: str) -> tuple[bytes, dict[str, Any]]:
         raise ValueError(f"unsupported serial event action: {action}")
     event["action"] = "close_door" if action == "close_door" else "open_door"
     return control_frame(box, motor, led), event
-
-
-def read_reply(serial_dev, expected: bytes) -> bytes | None:
-    """Read and validate one optional seven-byte acknowledgement frame."""
-    if REPLY_TIMEOUT_MS <= 0:
-        return None
-    read = getattr(serial_dev, "read", None)
-    if read is None:
-        return None
-    try:
-        received = read(timeout=REPLY_TIMEOUT_MS)
-    except (TypeError, IOError, OSError) as exc:
-        print(f"[cabinet-serial] UART reply read failed: {exc}", flush=True)
-        return None
-    if not received:
-        return None
-    if not isinstance(received, (bytes, bytearray)):
-        print(
-            f"[cabinet-serial] UART reply has unexpected type "
-            f"{type(received).__name__}",
-            flush=True,
-        )
-        return None
-    received = bytes(received)
-    if received != expected:
-        print(
-            f"[cabinet-serial] UART reply mismatch: "
-            f"{received.hex(' ').upper()} expected={expected.hex(' ').upper()}",
-            flush=True,
-        )
-        return None
-    print(f"[cabinet-serial] UART reply: {received.hex(' ').upper()}", flush=True)
-    return received
 
 
 def open_uart():
@@ -240,59 +187,42 @@ def run() -> None:
                 f"CRC-8 implementation does not match protocol frame: {expected}"
             )
 
-    expected_replies = {
-        (1, OPEN_DOOR, LED_ON): "FE EF AA 01 01 01 1A",
-        (1, CLOSE_DOOR, LED_OFF): "FE EF AA 01 00 00 08",
-        (2, OPEN_DOOR, LED_ON): "FE EF AA 02 01 01 A7",
-        (2, CLOSE_DOOR, LED_OFF): "FE EF AA 02 00 00 B5",
-        (3, OPEN_DOOR, LED_ON): "FE EF AA 03 01 01 CC",
-        (3, CLOSE_DOOR, LED_OFF): "FE EF AA 03 00 00 DE",
-        (4, OPEN_DOOR, LED_ON): "FE EF AA 04 01 01 DA",
-        (4, CLOSE_DOOR, LED_OFF): "FE EF AA 04 00 00 C8",
-    }
-    for (box, motor, led), expected in expected_replies.items():
-        if reply_frame(box, motor, led).hex(" ").upper() != expected:
-            raise RuntimeError(
-                f"CRC-8 implementation does not match protocol reply: {expected}"
-            )
-
     serial_dev = open_uart()
     print(
         f"[cabinet-serial] UART ready: {SERIAL_DEVICE} {BAUDRATE} 8N1",
         flush=True,
     )
     try:
-        sent_event_waiting_for_ack: tuple[int, bytes | None] | None = None
-        failed_event_waiting_for_ack: tuple[int, str] | None = None
+        event_waiting_for_delivery_confirmation: int | None = None
+        failed_event_waiting_for_server_update: tuple[int, str] | None = None
         last_frame_completed_at: float | None = None
         while True:
-            if sent_event_waiting_for_ack is not None:
+            if event_waiting_for_delivery_confirmation is not None:
                 try:
-                    event_id, reply = sent_event_waiting_for_ack
-                    acknowledge_remote_serial_event(event_id, reply)
+                    event_id = event_waiting_for_delivery_confirmation
+                    acknowledge_remote_serial_event(event_id)
                     print(
-                        f"[cabinet-serial] acknowledged event "
-                        f"{event_id} reply={reply.hex(' ').upper() if reply else 'none'}",
+                        f"[cabinet-serial] reported event {event_id} sent",
                         flush=True,
                     )
-                    sent_event_waiting_for_ack = None
+                    event_waiting_for_delivery_confirmation = None
                 except (URLError, TimeoutError, ValueError) as exc:
                     print(
-                        f"[cabinet-serial] server acknowledgement failed: {exc}",
+                        f"[cabinet-serial] server delivery update failed: {exc}",
                         flush=True,
                     )
                     time.sleep(1)
                 continue
 
-            if failed_event_waiting_for_ack is not None:
+            if failed_event_waiting_for_server_update is not None:
                 try:
-                    event_id, reason = failed_event_waiting_for_ack
+                    event_id, reason = failed_event_waiting_for_server_update
                     fail_remote_serial_event(event_id, reason)
                     print(
                         f"[cabinet-serial] marked event {event_id} failed: {reason}",
                         flush=True,
                     )
-                    failed_event_waiting_for_ack = None
+                    failed_event_waiting_for_server_update = None
                 except (URLError, TimeoutError, ValueError) as exc:
                     print(
                         f"[cabinet-serial] server failure update failed: {exc}",
@@ -316,48 +246,38 @@ def run() -> None:
                 continue
 
             event_id, payload = pending
-            frame, event = event_frame(payload)
-            if last_frame_completed_at is not None:
-                remaining = FRAME_INTERVAL_SECONDS - (
-                    time.monotonic() - last_frame_completed_at
-                )
-                if remaining > 0:
-                    time.sleep(remaining)
-            written = write_frame(serial_dev, frame)
-            last_frame_completed_at = time.monotonic()
-            box = event["box"]
-            motor = CLOSE_DOOR if event["action"] == "close_door" else OPEN_DOOR
-            led = LED_OFF if event["action"] == "close_door" else LED_ON
-            reply = read_reply(
-                serial_dev,
-                reply_frame(box, motor, led),
-            )
-            if REQUIRE_REPLY and reply is None:
-                reason = "ESP32 未在规定时间内返回匹配的回复帧"
+            try:
+                frame, event = event_frame(payload)
+                if last_frame_completed_at is not None:
+                    remaining = FRAME_INTERVAL_SECONDS - (
+                        time.monotonic() - last_frame_completed_at
+                    )
+                    if remaining > 0:
+                        time.sleep(remaining)
+                written = write_frame(serial_dev, frame)
+            except Exception as exc:
+                reason = f"UART command was not fully sent: {exc}"
                 if CABINET_SERVER_URL:
-                    failed_event_waiting_for_ack = (event_id, reason)
+                    failed_event_waiting_for_server_update = (event_id, reason)
                 else:
                     mark_serial_event_failed(event_id, reason)
                 print(
-                    f"[cabinet-serial] event {event_id} sent once but no valid "
-                    "ESP32 reply; marking it failed without retry",
+                    f"[cabinet-serial] failed event {event_id}: {reason}",
                     flush=True,
                 )
                 continue
+
+            last_frame_completed_at = time.monotonic()
             if CABINET_SERVER_URL:
-                sent_event_waiting_for_ack = (event_id, reply)
+                event_waiting_for_delivery_confirmation = event_id
             else:
-                mark_serial_event_delivered(
-                    event_id,
-                    reply.hex(" ").upper() if reply else None,
-                )
+                mark_serial_event_delivered(event_id)
             print(
                 f"[cabinet-serial] sent event {event_id}: "
                 f"{frame.hex(' ').upper()} wrote={written}/{len(frame)} "
                 f"status={event.get('status')} "
                 f"box={event.get('box')} "
-                f"action={event.get('action')} "
-                f"reply={'ok' if reply else 'none'}",
+                f"action={event.get('action')}",
                 flush=True,
             )
     finally:
