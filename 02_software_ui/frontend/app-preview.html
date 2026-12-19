@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#dff6f8">
+  <title>松果智能柜 · 手机 App 预览</title>
+  <style>
+    *{box-sizing:border-box}
+    html,body{width:100%;height:100%;margin:0}
+    body{display:grid;place-items:center;overflow:hidden;background:radial-gradient(ellipse at 50% 15%,#f4ffff 0,#e8f8fa 54%,#dff2f4 100%);font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+    .preview-stage{display:grid;place-items:center;width:100%;height:100%;padding:22px}
+    .phone-frame{width:406px;height:860px;padding:8px;border:1px solid #becbcd;border-radius:42px;background:#1f2628;box-shadow:0 28px 80px rgba(33,66,70,.22),0 4px 14px rgba(33,66,70,.12)}
+    .phone-screen{display:block;width:390px;height:844px;border:0;border-radius:34px;background:#eaf9fb}
+    @media(max-width:480px){body{display:block;background:#fff}.preview-stage{display:block;padding:0}.phone-frame{width:100%;height:100%;padding:0;border:0;border-radius:0;background:#fff;box-shadow:none}.phone-screen{width:100%;height:100%;border-radius:0}}
+    @media(max-height:900px) and (min-width:481px){.phone-frame{transform:scale(min(1,calc((100dvh - 28px)/860)));transform-origin:center}}
+  </style>
+</head>
+<body>
+  <main class="preview-stage" aria-label="松果智能柜手机 App 预览">
+    <div class="phone-frame">
+      <iframe class="phone-screen" title="松果智能柜手机 App" src="index.html?v=ui-20261219-r3#overview" allow="camera"></iframe>
+    </div>
+  </main>
+</body>
+</html>
