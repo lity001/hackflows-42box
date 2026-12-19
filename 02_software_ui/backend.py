@@ -1504,6 +1504,30 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(payload, dict):
                 raise ValueError("请求内容必须是 JSON 对象")
+            if path == "/api/assistant/chat":
+                question = payload.get("message")
+                if not isinstance(question, str) or not question.strip() or len(question) > 1000:
+                    raise ValueError("message 必须是 1-1000 个字符")
+                model = app.semantic_model
+                if model is None:
+                    self._send(409, {"error": "请先在“管理”中配置并启用松果 AI API。"})
+                    return
+                snapshot = app.state()
+                current_data = {
+                    "hardware_mode": snapshot.get("hardware_mode"),
+                    "door_status": snapshot.get("doors", {}),
+                    "inventory": app.pineacam_inventory(),
+                    "habits": habit_memory.get(),
+                    "recent_records": app.search_memory()[:20],
+                    "data_source": "本地储物柜后端当前数据；习惯来自同一份 habit_memory.json",
+                }
+                try:
+                    reply = model.chat(question.strip(), current_data)
+                except ValueError as exc:
+                    self._send(502, {"error": str(exc)})
+                    return
+                self._send(200, {"reply": reply})
+                return
             if path == "/api/pineacam/config":
                 self._send(200, app.configure_pineacam_api(payload))
                 return
@@ -1828,6 +1852,30 @@ class AgentInventoryHandler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(payload, dict):
                 raise ValueError("请求体必须是 JSON 对象")
+            if path == "/agent/assistant/chat":
+                question = payload.get("message")
+                if not isinstance(question, str) or not question.strip() or len(question) > 1000:
+                    raise ValueError("message 必须是 1-1000 个字符")
+                model = app.semantic_model
+                if model is None:
+                    self._send(409, {"ok": False, "error": "请先配置并启用松果 AI API。"})
+                    return
+                snapshot = app.state()
+                current_data = {
+                    "hardware_mode": snapshot.get("hardware_mode"),
+                    "door_status": snapshot.get("doors", {}),
+                    "inventory": app.pineacam_inventory(),
+                    "habits": habit_memory.get(),
+                    "recent_records": app.search_memory()[:20],
+                    "data_source": "本地储物柜后端当前数据；习惯来自同一份 habit_memory.json",
+                }
+                try:
+                    reply = model.chat(question.strip(), current_data)
+                except ValueError as exc:
+                    self._send(502, {"ok": False, "error": str(exc)})
+                    return
+                self._send(200, {"ok": True, "reply": reply})
+                return
             if path == "/agent/habits":
                 event_id = payload.get("event_id")
                 expected_revision = payload.get("expected_revision")

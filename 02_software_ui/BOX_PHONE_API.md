@@ -50,6 +50,13 @@
 
 **硬件状态：**模拟模式用于软件流程体验。串口实现仍是候选 `pinea-7byte-v1`；须由 ESP32 固件负责人确认协议版本、帧格式和串口参数后实机联调。本文档与模拟响应均不构成真实硬件联调证明。
 
+## 松果 AI 手机助手
+
+手机首页的松果仔对话框调用储物柜后端已配置的 Chat Completions API。API 密钥只保存在运行后端进程的内存中，不由网页或 APK 保存。每次提问时，服务端实时读取同一份库存与门状态、`habit_memory.json` 场景清单、近期存取历史作为上下文；对话消息本身不另存为库存或习惯记忆。模型仅回答问题，不拥有柜门控制工具。
+
+- 本机网页：`POST /api/assistant/chat`，请求 `{"message":"我的钥匙放在哪个格子？"}`，返回 `{"reply":"..."}`。未配置模型返回 `409`，上游 API 失败返回 `502`。
+- 受保护客户端：`POST /agent/assistant/chat`，相同请求/响应，必须携带 Bearer Token。供未来 APK 经 HTTPS/VPN 后端调用；不要把 Agent Token 或模型 API Key 嵌入 APK。
+
 ## 读取接口
 
 ### `GET /agent/status`

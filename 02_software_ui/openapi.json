@@ -781,6 +781,39 @@
         "x-implementation-status": "working-tree-only"
       }
     },
+    "/agent/assistant/chat": {
+      "post": {
+        "tags": ["查询"],
+        "summary": "基于当前柜端记忆回答手机助手问题",
+        "description": "复用服务端配置的松果 Chat Completions API。每次请求读取同一份库存、门状态、habit_memory.json 场景清单和近期存取历史；不建立独立记忆，不执行柜门动作。模型 API 密钥保留在服务端。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {"message": {"type": "string", "minLength": 1, "maxLength": 1000}},
+                "required": ["message"],
+                "additionalProperties": false
+              },
+              "example": {"message": "我的钥匙放在哪个格子？"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "助手回答",
+            "content": {"application/json": {"schema": {"type": "object", "properties": {"ok": {"const": true}, "reply": {"type": "string"}}, "required": ["ok", "reply"]}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "409": {"description": "松果模型 API 尚未配置"},
+          "502": {"$ref": "#/components/responses/DeviceError"}
+        },
+        "security": [{"BearerAuth": []}],
+        "x-implementation-status": "working-tree-only"
+      }
+    },
     "/agent/habits": {
       "get": {
         "tags": [

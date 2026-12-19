@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#dff6f8">
   <title>松果智能柜 · 管理端</title>
-  <link rel="stylesheet" href="styles.css?v=ui-20261219-r5">
-  <script src="app.js?v=ui-20261219-r5" defer></script>
+  <link rel="stylesheet" href="styles.css?v=ui-20261219-r8">
+  <script src="app.js?v=ui-20261219-r8" defer></script>
 </head>
 <body data-mobile-tab="home">
   <main class="shell">
@@ -36,6 +36,14 @@
       <a class="mobile-home-link" href="#records"><span><strong>最近记录</strong><small>查看存取历史与操作日志</small></span><span aria-hidden="true">›</span></a>
     </section>
 
+    <section class="assistant-panel panel" id="assistant-panel" aria-labelledby="assistant-title">
+      <div class="assistant-heading"><img src="assets/agent-avatar.webp" alt="松果仔" width="50" height="50"><div><p class="eyebrow">PINECONE ASSISTANT</p><h2 id="assistant-title">问问松果仔</h2><small>读取柜子当前库存和习惯清单，回答只基于已有记录</small></div><span class="assistant-live"><i></i><span id="assistant-api-status">检查 AI 连接</span></span></div>
+      <div id="assistant-messages" class="assistant-messages" aria-live="polite" aria-label="对话内容"><div class="assistant-message assistant-bot">你好！我可以帮你查物品放在哪、看看当前清单，或回答柜子状态问题。</div></div>
+      <div class="assistant-suggestions"><button type="button" data-assistant-question="我的钥匙放在哪个格子？">钥匙放在哪？</button><button type="button" data-assistant-question="我出门要带什么？">出门带什么？</button><button type="button" data-assistant-question="最近有什么存取记录？">最近的记录</button></div>
+      <form id="assistant-form" class="assistant-compose"><label class="sr-only" for="assistant-input">发送消息给松果仔</label><input id="assistant-input" maxlength="1000" placeholder="问问物品、清单或柜子状态…" autocomplete="off" required><button id="assistant-send" type="submit" aria-label="发送">发送 <span aria-hidden="true">↑</span></button></form>
+      <p class="assistant-note">AI 通过你配置的模型 API 回答；此对话不会形成独立记忆，开门仍需你明确确认。</p>
+    </section>
+
     <section class="mobile-profile-heading" aria-label="个人与设备设置"><span class="profile-avatar" aria-hidden="true">松</span><div><h1>我的</h1><p>个人偏好与设备管理</p></div><span class="profile-status" id="mobile-device-status-pill"><i></i><span id="mobile-device-status">正在读取连接状态</span></span></section>
 
     <details class="debug-tools"><summary><span><strong>电脑端调试工具</strong><small>文字、麦克风和摄像头接口检查</small></span><span class="details-chevron" aria-hidden="true">⌄</span></summary><section class="command-card panel" aria-labelledby="command-title">
@@ -62,6 +70,7 @@
         <div class="habit-actions"><button class="primary-action" type="submit">保存习惯清单</button><button id="habit-example" class="text-button" type="button">填入开车去公司示例</button><button id="habit-cancel-edit" class="text-button hidden" type="button">取消编辑</button></div>
       </form>
       <ul id="habit-routine-list" class="habit-routine-list" aria-live="polite"></ul>
+      <section class="assistant-config" aria-labelledby="assistant-config-title"><div><h3 id="assistant-config-title">松果 AI 助手连接</h3><p>与柜子语义识别共用同一组 API 配置；密钥仅保存在运行后端的电脑上。</p></div><form id="assistant-config-form"><label>Chat Completions 地址<input id="assistant-api-url" type="url" placeholder="https://api.example.com/v1" autocomplete="url" required></label><label>模型名称<input id="assistant-api-model" maxlength="160" placeholder="例如：模型名称" required></label><label>API 密钥<input id="assistant-api-key" type="password" maxlength="500" placeholder="留空则保留已保存的密钥" autocomplete="new-password"></label><div class="assistant-config-actions"><button class="primary-action" type="submit">保存并启用 AI</button><button id="assistant-api-disable" class="text-button" type="button">停用 AI</button><span id="assistant-config-status" role="status"></span></div></form></section>
     </section></details>
 
     <div class="dashboard-grid">

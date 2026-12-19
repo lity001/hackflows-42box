@@ -1032,6 +1032,66 @@
     }
   }
   els.record.addEventListener('click', toggleRecording);
+  const assistantMessages = $('#assistant-messages');
+  const assistantInput = $('#assistant-input');
+  const assistantForm = $('#assistant-form');
+  function addAssistantMessage(text, who) {
+    const message = document.createElement('div');
+    message.className = `assistant-message ${who === 'user' ? 'assistant-user' : 'assistant-bot'}`;
+    message.textContent = text;
+    assistantMessages.append(message);
+    assistantMessages.scrollTop = assistantMessages.scrollHeight;
+    return message;
+  }
+  async function sendAssistantMessage(text) {
+    const question = String(text || '').trim();
+    if (!question) return;
+    assistantInput.value = '';
+    addAssistantMessage(question, 'user');
+    const pending = addAssistantMessage('我正在查看柜子里的最新记录…', 'bot');
+    const sendButton = $('#assistant-send');
+    sendButton.disabled = true;
+    try {
+      const data = await api('/api/assistant/chat', { message: question });
+      pending.textContent = data.reply || '暂时没有收到回答。';
+      $('#assistant-api-status').textContent = '已连接';
+    } catch (error) {
+      pending.textContent = error.message;
+      $('#assistant-api-status').textContent = error.status === 409 ? '需配置 API' : '连接异常';
+    } finally { sendButton.disabled = false; assistantInput.focus(); }
+  }
+  assistantForm?.addEventListener('submit', event => { event.preventDefault(); void sendAssistantMessage(assistantInput.value); });
+  document.querySelectorAll('[data-assistant-question]').forEach(button => button.addEventListener('click', () => void sendAssistantMessage(button.dataset.assistantQuestion)));
+  async function loadAssistantConfig() {
+    try {
+      const response = await fetch('/api/pineacam/config', { cache: 'no-store' });
+      if (!response.ok) throw new Error('读取失败');
+      const config = await response.json();
+      $('#assistant-api-url').value = config.base_url || '';
+      $('#assistant-api-model').value = config.model || '';
+      $('#assistant-api-status').textContent = config.enabled ? '已连接' : '需配置 API';
+      $('#assistant-config-status').textContent = config.enabled ? `已启用 · ${config.model}` : '尚未启用';
+    } catch (_) { $('#assistant-api-status').textContent = '服务未连接'; }
+  }
+  $('#assistant-config-form')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const status = $('#assistant-config-status');
+    const submit = event.currentTarget.querySelector('[type="submit"]');
+    submit.disabled = true; status.textContent = '正在保存…';
+    try {
+      const data = await api('/api/pineacam/config', { enabled: true, base_url: $('#assistant-api-url').value.trim(), model: $('#assistant-api-model').value.trim(), api_key: $('#assistant-api-key').value });
+      $('#assistant-api-key').value = '';
+      status.textContent = `已启用 · ${data.model}`;
+      $('#assistant-api-status').textContent = '已连接';
+    } catch (error) { status.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  $('#assistant-api-disable')?.addEventListener('click', async () => {
+    try { await api('/api/pineacam/config', { enabled: false }); $('#assistant-api-status').textContent = '需配置 API'; $('#assistant-config-status').textContent = 'AI 已停用'; }
+    catch (error) { $('#assistant-config-status').textContent = error.message; }
+  });
+  void loadAssistantConfig();
+
   $('#habit-wake-name').value = habitData.wakeName;
   const habitStorageBadge = document.querySelector('#habit-storage-badge');
   if (habitStorageBadge && localMode) habitStorageBadge.textContent = '本机浏览器预览，不同步到盒端';
@@ -1173,7 +1233,14 @@
   function setMobileNavActive(hash) {
     const selected = mobileNavLinks.find(link => link.getAttribute('href') === hash) || mobileNavLinks[0];
     const tabNames = { '#overview': 'home', '#lockers': 'cabinet', '#records': 'records', '#captures': 'captures', '#settings': 'profile' };
-    document.body.dataset.mobileTab = tabNames[selected.getAttribute('href')] || 'home';
+    const selectedHash = selected.getAttribute('href');
+    document.body.dataset.mobileTab = tabNames[selectedHash] || 'home';
+    const assistantPanel = $('#assistant-panel');
+    if (assistantPanel) {
+      const isHome = selectedHash === '#overview';
+      assistantPanel.hidden = !isHome;
+      assistantPanel.setAttribute('aria-hidden', String(!isHome));
+    }
     mobileNavLinks.forEach(link => {
       const active = link === selected;
       link.classList.toggle('is-active', active);
