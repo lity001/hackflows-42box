@@ -14,6 +14,18 @@ python backend.py
 
 打开 `http://127.0.0.1:8000/`。完整功能和手动验收步骤见 [02_software_ui/README.md](02_software_ui/README.md)。
 
+## UI 与 GitHub 项目连接
+
+当前 UI 已经放在本仓库中，与后端代码按同一项目运行：
+
+- 网页手机 UI：`02_software_ui/frontend/index.html`、`app.js`、`styles.css`。
+- 手机预览页：`02_software_ui/frontend/app-preview.html`。
+- 网页后端入口：`02_software_ui/backend.py`，启动后会从同一个服务提供 UI 和 `/api/*` 数据接口。
+- 原生 Android 手机端：`02_software_ui/android-app/`，通过 `/agent/*` 受保护接口连接盒端。
+- 网页 UI 和 Android App 都读取同一份盒端库存、门状态、存取记录和习惯记忆，不各自创建库存副本。
+
+因此 GitHub 保存的是完整项目源代码；实际运行时仍需启动 `02_software_ui/backend.py`，手机或网页才能读取盒端数据。
+
 ## 当前接入状态
 
 - 默认柜门为软件模拟模式。仓库的串口适配和个人实验程序中的帧格式仍需用目标 ESP32 固件实机核对。

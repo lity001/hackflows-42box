@@ -99,7 +99,7 @@ python backend.py
 
 当前接口包括：`/agent/command`（本地规则解析的盒端文字命令）、`/agent/status`（最近状态快照）、`/agent/inventory`（库存/存取事件）、`/agent/history`（存取记忆）、`/agent/item`（物品资料）、`/agent/reminders`（库存与有效期设置）、`/agent/photos`（本机抓拍记录与图片、暂停和删除）。接口字段、请求示例、状态码及网络边界见 [接口文档](BOX_PHONE_API.md)。全部请求使用 `Authorization: Bearer <AGENT_API_TOKEN>`；`/agent/command` 强制离线规则，不调用 MAP API。
 
-这是一组可供 CPM Harness 和未来独立手机客户端调用的接口，不等于已经部署到松果 CAM，也不等于已有原生手机 App 或离线同步队列。`frontend/` 当前是手机适配网页，仍调用主 Web 端口 `/api/*`；它还没有接到带 Bearer 鉴权的 `/agent/*` 管理接口。跨网络访问应使用受控的 HTTPS/VPN 通道；不要直接把 8134 端口映射到公网。库存 `out` 上报必须明确带 `confirmed_by_user=true`；这只记录受信任调用方声明的用户确认，不等于柜内传感器自动检测。确认成功后尝试创建本机抓拍记录；自动取物传感器仍未接入。
+这是一组供盒端 Agent 和手机端调用的接口，不等于已经部署到松果 CAM。`frontend/` 是由本目录 `backend.py` 同源提供的手机适配网页，调用本机 `/api/*`；`android-app/` 是原生 Android 客户端，调用带 Bearer 鉴权的 `/agent/*` 管理接口。两种 UI 最终都读取同一个后端库存、门状态、存取记录和 `habit_memory.json`，不创建第二套库存。跨网络访问应使用受控的 HTTPS/VPN 通道；不要直接把 8134 端口映射到公网。库存 `out` 上报必须明确带 `confirmed_by_user=true`；这只记录受信任调用方声明的用户确认，不等于柜内传感器自动检测。确认成功后尝试创建本机抓拍记录；自动取物传感器仍未接入。
 
 ### 不同网络的接入方式
 
