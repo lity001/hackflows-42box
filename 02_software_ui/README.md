@@ -1,4 +1,4 @@
-# AI 智能储物柜软件 MVP
+# 42Box 智能储物柜软件 MVP
 
 这是一个先在笔记本上运行、再接入 ESP32 或硬件适配器的智能储物柜软件。
 
@@ -289,3 +289,7 @@ D:\HackFlows\05-Python环境\Scripts\python.exe backend.py
 当前电脑若未安装 Android SDK，可在 GitHub Actions 运行 `Build Android debug APK`，下载 `smart-locker-debug-apk` artifact。APK 当前是管理端初版，真实松果 CAM、ESP32、门磁和摄像头仍需现场联调。
 
 已上传的 Debug APK：[`app-debug.apk`](https://github.com/lity001/hackflows-smart-ai-locker/releases/tag/v0.1.2-42box)。该版本按参考图重做手机首页，并使用用户提供的右侧 42 / 42BOX 标志作为 APK 应用图标。安装前请先启动盒端后端，并在 App 的“设置”中填写盒端地址和 `AGENT_API_TOKEN`。
+
+## 42Box 旧版 App 接口兼容
+
+当前主项目已增加 42BOX_LEGACY_API.md 中的 8765 兼容接口，适配你提供的旧版 pp-debug.apk.1 和 HackFlows_old.zip。兼容层复用当前库存、历史和照片逻辑；存取不会自动开门，明确的开门请求才会进入串口队列。手机 App 名称为 42Box。

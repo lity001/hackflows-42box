@@ -29,6 +29,7 @@ from protocol import (ACK, CONTROL, ESP32_ACK, ESP32_IDF61_PROTOCOL, KEEP, LED_O
 from pineacam_api import PineaChatCompletions, PineaModelConfig
 from face_memory import FaceMemory
 from habit_memory import HabitConflictError, HabitMemory
+from legacy_api import create_legacy_server
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
@@ -41,6 +42,10 @@ PORT = int(os.getenv("PORT", "8000"))
 AGENT_HOST = os.getenv("AGENT_HOST", "127.0.0.1")
 AGENT_PORT = int(os.getenv("AGENT_PORT", "8134"))
 AGENT_API_TOKEN = os.getenv("AGENT_API_TOKEN", "").strip()
+LEGACY_API_ENABLED = os.getenv("LEGACY_API_ENABLED", "1").lower() not in {"0", "false", "no"}
+LEGACY_HOST = os.getenv("LEGACY_HOST", "127.0.0.1")
+LEGACY_PORT = int(os.getenv("LEGACY_PORT", "8765"))
+LEGACY_QUEUE_FILE = DATA_DIR / "legacy_serial_queue.json"
 AGENT_SOURCE = "Agent 视觉模块报告（未经柜内传感器二次验证）"
 
 
@@ -2170,8 +2175,19 @@ class AgentInventoryHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"AI 智能储物柜运行在 http://{HOST}:{PORT}/")
+    print(f"42Box 后端运行在 http://{HOST}:{PORT}/")
     print(f"硬件模式：{app.state()['hardware_mode']}")
+    legacy_server = None
+    if LEGACY_API_ENABLED:
+        try:
+            legacy_server = create_legacy_server(LEGACY_HOST, LEGACY_PORT, app, LEGACY_QUEUE_FILE)
+            threading.Thread(target=legacy_server.serve_forever, daemon=True, name="legacy-mobile-api").start()
+            print(f"旧版手机接口兼容层运行在 http://{LEGACY_HOST}:{LEGACY_PORT}/")
+        except OSError as exc:
+            print(f"旧版手机接口启动失败：{exc}")
+            if legacy_server:
+                legacy_server.server_close()
+                legacy_server = None
     agent_server = None
     if AGENT_API_TOKEN:
         try:
@@ -2195,3 +2211,6 @@ if __name__ == "__main__":
         if agent_server:
             agent_server.shutdown()
             agent_server.server_close()
+        if legacy_server:
+            legacy_server.shutdown()
+            legacy_server.server_close()

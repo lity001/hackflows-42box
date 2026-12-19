@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -56,6 +57,7 @@ public class MainActivity extends Activity {
     private String server;
     private String token;
     private boolean busy;
+    private boolean legacyApi;
     private int activeTab = 0;
     private String connectionLabel = "未连接电脑服务器";
     private int connectionColor = MUTED;
@@ -69,8 +71,9 @@ public class MainActivity extends Activity {
         window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         server = getPreferences(MODE_PRIVATE).getString("server", "");
         token = getPreferences(MODE_PRIVATE).getString("token", "");
+        legacyApi = getPreferences(MODE_PRIVATE).getBoolean("legacy_api", true);
         render();
-        if (!server.isEmpty() && !token.isEmpty()) refresh();
+        if (!server.isEmpty() && (legacyApi || !token.isEmpty())) refresh();
     }
 
     @Override
@@ -136,7 +139,7 @@ public class MainActivity extends Activity {
 
         LinearLayout brand = column();
         brand.setPadding(dp(11), 0, 0, 0);
-        brand.addView(text("松果智能柜", 17, INK, true));
+        brand.addView(text("42Box", 17, INK, true));
         TextView brandSub = text("SMART STORAGE", 9, MUTED, false);
         brandSub.setLetterSpacing(0.16f);
         brandSub.setPadding(0, dp(5), 0, 0);
@@ -195,7 +198,7 @@ public class MainActivity extends Activity {
         hero.setBackground(shape(HERO, 0, 26));
         LinearLayout heroText = column();
         heroText.setPadding(0, 0, dp(5), dp(21));
-        heroText.addView(text("你好，我是松果仔", 19, NAVY, true));
+        heroText.addView(text("你好，我是42Box助手", 19, NAVY, true));
         TextView heroSub = text("盒子听你说，手机替你记", 13, TEAL_DARK, false);
         heroSub.setPadding(0, dp(8), 0, 0);
         heroText.addView(heroSub);
@@ -251,7 +254,7 @@ public class MainActivity extends Activity {
         hintLp.topMargin = dp(8);
         hintLp.bottomMargin = dp(18);
         content.addView(hint, hintLp);
-        addInfoCard("历史记录接口", "当前 APK 已连接库存接口；盒端历史记录接口接通后会在这里显示完整时间线。", "待盒端提供历史数据");
+        addInfoCard("历史记录接口", legacyApi ? "旧版 8765 接口只同步库存和柜门队列；完整存取历史请在电脑端 42Box 页面查看。" : "当前 APK 已连接库存接口；盒端历史记录接口接通后会在这里显示完整时间线。", legacyApi ? "电脑端查看" : "待盒端提供历史数据");
     }
 
     private void renderCapturePage() {
@@ -262,7 +265,7 @@ public class MainActivity extends Activity {
         hintLp.topMargin = dp(8);
         hintLp.bottomMargin = dp(18);
         content.addView(hint, hintLp);
-        addInfoCard("本地照片记录", "当前后端负责抓拍、30 天自动清理和手动删除；本页面会在抓拍接口接通后显示照片。", "不做人脸身份识别");
+        addInfoCard("本地照片记录", legacyApi ? "旧版 8765 接口不提供照片列表；取物照片仍由电脑端 42Box 后端本地保存和清理。" : "当前后端负责抓拍、30 天自动清理和手动删除；本页面会在抓拍接口接通后显示照片。", "不做人脸身份识别");
     }
 
     private void renderSettingsPage() {
@@ -436,23 +439,32 @@ public class MainActivity extends Activity {
         EditText input = new EditText(this);
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        input.setHint("http://盒端IP:8134");
+        input.setHint(legacyApi ? "http://电脑IP:8765" : "http://盒端IP:8134");
         input.setText(server);
         input.setSelectAllOnFocus(true);
+        CheckBox legacyToggle = new CheckBox(this);
+        legacyToggle.setText("使用 42Box 兼容接口（8765）");
+        legacyToggle.setChecked(legacyApi);
         EditText tokenInput = new EditText(this);
         tokenInput.setSingleLine(true);
         tokenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        tokenInput.setHint("AGENT_API_TOKEN");
+        tokenInput.setHint("AGENT_API_TOKEN（新版接口才需要）");
         tokenInput.setText(token);
+        tokenInput.setEnabled(!legacyApi);
+        legacyToggle.setOnCheckedChangeListener((button, checked) -> {
+            input.setHint(checked ? "http://电脑IP:8765" : "http://盒端IP:8134");
+            tokenInput.setEnabled(!checked);
+        });
         LinearLayout box = column();
         box.setPadding(dp(20), dp(5), dp(20), dp(5));
         box.addView(input);
+        box.addView(legacyToggle);
         box.addView(tokenInput);
-        TextView help = text("填写盒端 Agent 地址和令牌，例如 http://192.168.1.23:8134。手机只管理，不直接连接 ESP32。", 12, MUTED, false);
+        TextView help = text("旧版 42Box 接口使用电脑的 8765 端口；新版 Agent 接口使用 8134 端口和令牌。手机只管理，不直接连接 ESP32。", 12, MUTED, false);
         help.setPadding(0, dp(10), 0, 0);
         box.addView(help);
         new AlertDialog.Builder(this)
-                .setTitle("盒端服务器")
+                .setTitle("42Box 服务器")
                 .setView(box)
                 .setNegativeButton("取消", null)
                 .setNeutralButton("清除", (dialog, which) -> {
@@ -467,7 +479,8 @@ public class MainActivity extends Activity {
                     if (!value.startsWith("http://") && !value.startsWith("https://")) value = "http://" + value;
                     server = value;
                     token = tokenInput.getText().toString().trim();
-                    getPreferences(MODE_PRIVATE).edit().putString("server", server).putString("token", token).apply();
+                    legacyApi = legacyToggle.isChecked();
+                    getPreferences(MODE_PRIVATE).edit().putString("server", server).putString("token", token).putBoolean("legacy_api", legacyApi).apply();
                     refresh();
                 })
                 .show();
@@ -514,7 +527,7 @@ public class MainActivity extends Activity {
                         if (!putAway) payload.put("confirmed_by_user", true);
                     } catch (JSONException ignored) {
                     }
-                    request("POST", "/agent/inventory", payload, response -> {
+                    request("POST", legacyApi ? "/inventory" : "/agent/inventory", payload, response -> {
                          showMessage(putAway ? "已记录存入" : "已确认取出，并更新库存和取物记录");
                         refresh();
                     });
@@ -530,11 +543,18 @@ public class MainActivity extends Activity {
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确认" + action, (dialog, which) -> {
                     JSONObject payload = new JSONObject();
-                    try { payload.put("text", action + box + "号门"); }
-                    catch (JSONException ignored) { }
-                    request("POST", "/agent/command", payload, response -> {
+                    try {
+                        if (legacyApi) {
+                            JSONArray boxes = new JSONArray();
+                            boxes.put(box);
+                            payload.put("boxes", boxes);
+                        } else {
+                            payload.put("text", action + box + "号门");
+                        }
+                    } catch (JSONException ignored) { }
+                    request("POST", legacyApi ? (open ? "/doors/open" : "/doors/close") : "/agent/command", payload, response -> {
                         JSONObject result = (JSONObject) response;
-                        showMessage(result.optString("reply", "命令已返回"));
+                        showMessage(result.optString("reply", legacyApi ? "指令已进入 42Box 兼容队列" : "命令已返回"));
                         refresh();
                     });
                 })
@@ -542,13 +562,13 @@ public class MainActivity extends Activity {
     }
 
     private void refresh() {
-        if (server.isEmpty() || token.isEmpty()) {
+        if (server.isEmpty() || (!legacyApi && token.isEmpty())) {
             showSettings();
             return;
         }
-        request("GET", "/agent/status", null, status -> {
+        request("GET", legacyApi ? "/health" : "/agent/status", null, status -> {
             JSONObject state = (JSONObject) status;
-            request("GET", "/agent/inventory", null, response -> {
+            request("GET", legacyApi ? "/inventory" : "/agent/inventory", null, response -> {
                 inventory.clear();
                 try {
                     JSONArray rows = (JSONArray) response;
@@ -558,10 +578,11 @@ public class MainActivity extends Activity {
                                 item.optInt("quantity"), item.optString("time")));
                     }
                 } catch (JSONException e) {
-                    showError("盒端返回的库存格式无法识别");
+                    showError("42Box 返回的库存格式无法识别");
                     return;
                 }
-                connectionLabel = "盒端已连接 · " + state.optString("hardware_mode", "unknown");
+                String mode = legacyApi ? "兼容接口 · " + state.optString("hardware_mode", "unknown") : state.optString("hardware_mode", "unknown");
+                connectionLabel = "42Box 已连接 · " + mode;
                 connectionColor = GREEN;
                 render();
             }, true);
@@ -578,7 +599,7 @@ public class MainActivity extends Activity {
 
     private void request(String method, String path, JSONObject payload, Success success, boolean topLevel) {
         if (busy) return;
-        if (server.isEmpty() || token.isEmpty()) {
+        if (server.isEmpty() || (!legacyApi && token.isEmpty())) {
             showSettings();
             return;
         }
@@ -598,7 +619,7 @@ public class MainActivity extends Activity {
                 connection.setReadTimeout(6000);
                 connection.setRequestMethod(method);
                 connection.setRequestProperty("Accept", "application/json");
-                connection.setRequestProperty("Authorization", "Bearer " + token);
+                if (!legacyApi && !token.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + token);
                 if (payload != null) {
                     connection.setDoOutput(true);
                     connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -631,7 +652,7 @@ public class MainActivity extends Activity {
                     success.accept(parsed);
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> showError("连接失败。确认盒端后端已启动，地址和令牌正确。"));
+                runOnUiThread(() -> showError("连接失败。确认 42Box 后端已启动，地址、接口模式和令牌设置正确。"));
             } finally {
                 if (connection != null) connection.disconnect();
                 if (!delivered) runOnUiThread(() -> busy = false);
