@@ -404,6 +404,10 @@ body{color:#1d3328;background:radial-gradient(ellipse at 85% 0%,#e8f4eb 0,transp
   .mobile-profile-heading p{margin:4px 0 0;color:#849193;font-size:11px}
   .profile-status{display:flex;align-items:center;gap:6px;margin-left:auto;padding:7px 9px;border-radius:99px;background:#edf9f5;color:#548b70;font-size:10px;white-space:nowrap}
   .profile-status i{width:6px;height:6px;border-radius:50%;background:#55ae7c}
+  .profile-status.simulated{background:#fff5e6;color:#94681f}
+  .profile-status.simulated i{background:#d69a38}
+  .profile-status.offline{background:#fff0ef;color:#a74b48}
+  .profile-status.offline i{background:#d85b54}
   #log-list:empty::after{padding:18px 0 22px}
   .log-panel .memory-block{margin-top:16px;padding-top:14px;border-top:1px solid #edf1f1}
   .memory-block h3{margin:0 0 10px;font-size:14px}

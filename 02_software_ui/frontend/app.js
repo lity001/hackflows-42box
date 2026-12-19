@@ -9,7 +9,7 @@
   try { localMemoryRecords = JSON.parse(localStorage.getItem(LOCAL_MEMORY_KEY) || '[]'); if (!Array.isArray(localMemoryRecords)) localMemoryRecords = []; } catch (_) { localMemoryRecords = []; }
   const initial = { lockers: Array.from({ length: 4 }, (_, i) => ({ id: i + 1, doorOpen: false, items: [] })), actionCount: 0 };
   const $ = (sel) => document.querySelector(sel);
-  const els = { form: $('#command-form'), input: $('#command-input'), execute: $('#execute-button'), feedback: $('#feedback'), grid: $('#locker-grid'), template: $('#locker-template'), count: $('#action-count'), log: $('#log-list'), recentDictation: $('#recent-dictation'), recentCommand: $('#recent-command'), connection: $('#connection-label'), mode: $('#mode-pill'), record: $('#record-button'), vision: $('#vision-button'), mediaStatus: $('#media-status'), visionResult: $('#vision-result'), hardwareInfo: $('#hardware-info') };
+  const els = { form: $('#command-form'), input: $('#command-input'), execute: $('#execute-button'), feedback: $('#feedback'), grid: $('#locker-grid'), template: $('#locker-template'), count: $('#action-count'), log: $('#log-list'), recentDictation: $('#recent-dictation'), recentCommand: $('#recent-command'), connection: $('#connection-label'), mode: $('#mode-pill'), mobileDeviceStatus: $('#mobile-device-status'), record: $('#record-button'), vision: $('#vision-button'), mediaStatus: $('#media-status'), visionResult: $('#vision-result'), hardwareInfo: $('#hardware-info') };
   let state = loadState();
   let localMode = location.protocol === 'file:';
   let nutritionRecords = loadNutritionRecords();
@@ -477,6 +477,17 @@
     els.connection.textContent = localMode ? '浏览器本地模拟' : !ok ? '本机服务不可用' : mode === 'serial' ? '本机服务已连接 · 串口模式' : '本机服务已连接 · 模拟模式';
     els.mode.textContent = localMode ? '本地模拟' : !ok ? '服务离线' : mode === 'serial' ? (check.status_valid === true ? '串口回包有效' : '串口未验证') : '模拟硬件';
     els.mode.className = `mode-pill ${!ok && !localMode ? 'offline' : ''}`;
+    if (els.mobileDeviceStatus) {
+      const label = localMode ? '浏览器本地模拟' : !ok ? '服务离线' : mode === 'serial'
+        ? check.status_valid === true ? '串口回包有效' : '串口未验证'
+        : '模拟硬件';
+      els.mobileDeviceStatus.textContent = label;
+      const pill = els.mobileDeviceStatus.closest('.profile-status');
+      if (pill) {
+        pill.classList.toggle('offline', !ok && !localMode);
+        pill.classList.toggle('simulated', localMode || mode !== 'serial');
+      }
+    }
   }
   function render() {
     els.count.textContent = state.actionCount;
