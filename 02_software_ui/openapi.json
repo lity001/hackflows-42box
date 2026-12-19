@@ -3,7 +3,7 @@
   "info": {
     "title": "智能储物柜盒端与手机管理 API",
     "version": "1.0.0",
-    "description": "与 BOX_PHONE_API.md 配套。Bearer Token 认证；查询不执行开门；客户端报告 out 不代表传感器检测到取物，也不会触发抓拍。 当前 GitHub main 仅已包含 GET/POST /agent/inventory 与 POST /agent/inventory/read；其余已文档化路由标为工作区实现，需随对应后端代码发布后才能调用。"
+    "description": "与 BOX_PHONE_API.md 配套。Bearer Token 认证；查询不执行开门。库存 out 必须显式携带 confirmed_by_user=true；它表示调用方确认，不代表传感器自动检测。确认取出时使用本机照片记录流程。"
   },
   "servers": [
     {
@@ -172,7 +172,7 @@
             "$ref": "#/components/responses/DeviceError"
           }
         },
-        "description": "out 是调用方报告，不是传感器已检测到取出，不触发抓拍；仅用户明确确认或实际传感器检测后才能报告。使用稳定 event_id 重试。",
+        "description": "out 只有在 confirmed_by_user=true 时才接受；此标记为调用方对用户明确确认的声明，不是取物传感器证据。未确认的 out 返回 409 且库存不变。确认取出后会尝试创建本机抓拍记录。使用稳定 event_id 安全重试。",
         "requestBody": {
           "required": true,
           "content": {
@@ -196,7 +196,7 @@
             "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
-        "x-implementation-status": "available-in-origin-main"
+        "x-implementation-status": "working-tree-only"
       }
     },
     "/agent/inventory/read": {
@@ -880,6 +880,10 @@
           "time": {
             "type": "string",
             "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"
+          },
+          "confirmed_by_user": {
+            "type": "boolean",
+            "description": "status=out 时必须为 true，表示受信任调用方已取得用户明确确认；不是传感器自动检测。status=in 可省略。"
           }
         },
         "required": [
@@ -905,6 +909,24 @@
           },
           "message": {
             "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "description": "后端存取记忆记录编号。"
+          },
+          "photo_record_id": {
+            "type": "string",
+            "description": "已创建时的本地照片记录编号。"
+          },
+          "photo_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "paused",
+              "captured",
+              "failed"
+            ],
+            "description": "创建时照片记录状态；最终状态可通过 GET /agent/photos 查询。"
           }
         },
         "required": [

@@ -15,18 +15,28 @@
 
 > **实现状态说明：**阶段一功能现已接入本机模拟模式和现有页面。模拟状态只验证应用流程，不证明实体柜的锁、电控、计时器或传感器能力。真实 PIN/临时码与柜体摄像头仍属于阶段二。
 
-## 运行方式
+## 运行方式与依赖
 
-在项目目录执行：
+需要 Python 3.10 或更新版本。**四格模拟演示只依赖 Python 标准库，无需先安装 requirements**；运行后打开浏览器访问 `http://127.0.0.1:8000/`。
 
 ```powershell
-python -m venv .venv
-.\\.venv\\Scripts\\Activate.ps1
-pip install -r requirements.txt
+python --version
 python backend.py
 ```
 
-然后打开浏览器访问 `http://127.0.0.1:8000/`。
+如需隔离 Python 环境，可在项目目录运行：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe backend.py
+```
+
+可选依赖按用途安装：
+
+- 串口连接 ESP32：`python -m pip install -r requirements.txt`（仅安装 pyserial；还需配置 `HARDWARE_MODE=serial`、实际串口端口和波特率）。
+- 本机麦克风听写、摄像头抓拍/识别：`python -m pip install -r requirements-media.txt`。本地听写还需要可用的 Whisper 模型目录，并通过 `WHISPER_MODEL_ROOT` 指定；视觉 API 另需本机环境变量 `MAP_API_KEY`。
+
+PowerShell 如果不允许激活脚本，可以直接用 `.venv\Scripts\python.exe backend.py`，不需要执行 Activate.ps1。不要把 API Key 写入源代码或提交到 Git。
 
 ## 测试句子
 
@@ -61,7 +71,7 @@ python backend.py
 
 仓库 `edge_pineacam_brain/uart_bridge.py` 目前另有 8 字节命令格式 `FE EF 04 格号 门 灯色 闪烁 求和校验`，它没有查询、ACK 或 STATUS 收发。两种格式长度、字段和校验均不同，不能混用。个人实验程序中的虚拟板只能证明软件模拟回包逻辑，不能证明实体 ESP32 固件采用 7 字节协议。连接实体柜前，需用 ESP32 固件/硬件实测确认帧格式、串口参数、门磁状态字段，以及 ACK 是否只代表收到了命令。
 
-串口联调时依次检查每个柜格的查询、开门、关门；记录固件版本、端口、波特率、发送帧、完整回包和 CRC 结果。查询不得驱动柜门，超时或无效回包不得更新实体状态。
+串口联调时依次检查每个柜格的查询、开门、关门。页面“柜格状态”下方显示协议版本、端口、波特率、发送帧、接收帧、ACK 是否有效、STATUS 是否有效、门磁状态和错误原因；串口超时、CRC/类型/格号校验失败或门磁字段无效时，门状态必须回到“未知”。“串口模式”仅代表选择了串口适配器；只有看到有效 STATUS 回包才能说明本次通信收到格式有效的状态，仍不等于固件协议已最终验收。
 
 ## 松果实验台 API 兼容
 
@@ -83,16 +93,13 @@ python backend.py
 
 启动时配置语义模型可使用 `PINEACAM_API_ENABLED=1`、`PINEACAM_BASE_URL`、`PINEACAM_MODEL` 和 `MAP_API_KEY`；未设置专用 `PINEACAM_API_KEY` 时会读取 `MAP_API_KEY`。视觉模型同样支持 `MAP_BASE_URL` 和 `MAP_API_KEY`；为兼容旧配置，视觉模块仍接受 `OPENBMB_BASE_URL`、`OPENBMB_API_KEY`。密钥只放在本机环境变量或配置界面，不要提交到仓库。
 
-## 总代理 Agent 库存接口
+## 盒端与手机管理接口
 
-项目提供独立的 Agent 库存 HTTP 服务，不开放主 Web 页面和柜门控制路由。主 Web 服务默认绑定 `127.0.0.1:8000`；设置 `AGENT_API_TOKEN` 后才会启动 Agent 服务，默认绑定 `127.0.0.1:8134`。Agent 接口只支持库存查询与存取事件上报。
+项目提供独立的受令牌保护 HTTP 服务，接口契约见 [盒端与手机管理接口文档](BOX_PHONE_API.md)。主 Web 服务默认绑定 `127.0.0.1:8000`；设置 `AGENT_API_TOKEN` 后才会启动 Agent/管理接口，默认绑定 `127.0.0.1:8134`。同一份后端数据供模拟柜、串口适配器和后续手机客户端读取，不另建库存副本。
 
-- `GET /agent/inventory`：返回非空格的数组，字段为 `box/name/quantity/time`。
-- `GET /agent/inventory?box=1`：只读指定格；空格返回 `[]`。
-- `POST /agent/inventory`：按附件协议提交 `box/status/name/quantity/time`；`status` 为 `in` 或 `out`。建议增加唯一 `event_id`，以便网络重试时可靠去重；不带 ID 的旧请求继续兼容，但使用请求内容指纹去重，完全相同的两次真实操作可能被视为重复。
-- `POST /agent/inventory/read`：CPM Harness 的 HTTP 工具查询入口。Harness 将参数以 JSON POST 发送；请求体可为 `{}` 或 `{"box":1}`，响应仍为库存数组。
+当前接口包括：`/agent/command`（本地规则解析的盒端文字命令）、`/agent/status`（最近状态快照）、`/agent/inventory`（库存/存取事件）、`/agent/history`（存取记忆）、`/agent/item`（物品资料）、`/agent/reminders`（库存与有效期设置）、`/agent/photos`（本机抓拍记录与图片、暂停和删除）。接口字段、请求示例、状态码及网络边界见 [接口文档](BOX_PHONE_API.md)。全部请求使用 `Authorization: Bearer <AGENT_API_TOKEN>`；`/agent/command` 强制离线规则，不调用 MAP API。
 
-Agent 写入支持 `Authorization: Bearer <AGENT_API_TOKEN>` 请求头。URL 查询参数不再用于鉴权，避免令牌进入 URL 配置和代理日志。相同 `event_id`、相同请求内容会返回重复成功；相同 `event_id` 配上不同内容会返回 `409`。本地回执保存在 `LOCKER_DATA_DIR` 指定的数据目录内。`out` 只记录外部 Agent 的取出报告，并标明未经柜内传感器二次验证；它不会因开门动作触发，接口也不提供开门操作。
+这是一组可供 CPM Harness 和未来独立手机客户端调用的接口，不等于已经部署到松果 CAM，也不等于已有原生手机 App 或离线同步队列。`frontend/` 当前是手机适配网页，仍调用主 Web 端口 `/api/*`；它还没有接到带 Bearer 鉴权的 `/agent/*` 管理接口。跨网络访问应使用受控的 HTTPS/VPN 通道；不要直接把 8134 端口映射到公网。库存 `out` 上报必须明确带 `confirmed_by_user=true`；这只记录受信任调用方声明的用户确认，不等于柜内传感器自动检测。确认成功后尝试创建本机抓拍记录；自动取物传感器仍未接入。
 
 ### 不同网络的接入方式
 
@@ -109,6 +116,19 @@ CAM 和电脑不必连同一个 Wi-Fi。按接入范围选择：
   "tools": {
     "custom": {
       "http": [
+        {
+          "name": "locker_command",
+          "description": "将用户关于储物柜的原句交给本机离线规则处理，并朗读 reply。查询只查询；仅明确的开/关门命令可能控制柜门；不得把查询改写为操作。",
+          "url": "https://<隧道域名>/agent/command",
+          "headers": {"Authorization": "Bearer <本机令牌>"},
+          "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 1000}},
+            "required": ["text"]
+          },
+          "foreground": true,
+          "background": false
+        },
         {
           "name": "locker_inventory_read",
           "description": "只查询储物柜库存，不控制柜门。可选指定 1-4 号格。",
@@ -223,6 +243,8 @@ D:\HackFlows\05-Python环境\Scripts\python.exe backend.py
 
 ## 本地取物照片与 30 天清理
 
-程序只在用户通过“确认取出”确认取物后尝试拍摄一张原始照片，并用同一操作记录 ID 关联；查询门状态、开门、关门、任务完成和申请开门都不触发拍照。照片默认保存在运行后端电脑的 `02_software_ui/data/face_records/`，不上传云端；不做人脸检测、身份识别或身份模板，只保存照片和操作关联记录。
+程序只在用户通过柜格卡片的“确认取出”完成确认后尝试拍摄一张原始照片；查询门状态、查询库存、开门、关门、任务完成和申请开门均不拍照。每条记录关联照片记录编号、存取操作编号、物品、数量、格号、取出时间、操作来源和抓拍状态。照片默认保存在运行后端电脑的 `data/face_records/`，不上传云端；不做人脸检测、身份识别或身份模板，只保存普通照片及操作关联记录。
 
-照片及关联记录在拍摄成功后按拍摄时间保留 30 天，程序启动和运行期间都会清理已到期数据；页面“取物照片记录”区域提供暂停拍摄和逐条“立即删除”按钮。暂停只影响后续拍照，不影响库存确认和取物记忆。摄像头不可用时仍会记录取物，但照片状态显示失败。照片记录本身不能证明物品已实际取走；当前模拟流程由用户点击“确认取出”触发。
+照片成功保存后从拍摄时间起保留 30 天；失败或暂停的记录从创建时间起保留 30 天。程序启动时及运行期间每分钟都会清理到期照片和记录。页面“取物照片记录”区域提供“启用确认取出时本机拍照”开关和逐条“立即删除”按钮。暂停期间确认取出仍更新库存和存取记忆，并留下“已暂停、没有拍照”的关联记录。摄像头不可用时库存照常更新，抓拍状态显示失败。
+
+当前没有经过验证的柜内取物传感器，模拟流程以用户点击“确认取出”为触发；外部 Agent 的 `out` 上报会明确标记为未验证，不触发本机摄像头，也不能作为已实现自动检测的证明。照片记录本身不证明物品确实取走。

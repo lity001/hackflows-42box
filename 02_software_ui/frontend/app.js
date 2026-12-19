@@ -249,17 +249,18 @@
     const list = $('#face-record-list');
     list.replaceChildren();
     if (!records.length) {
-      const empty = document.createElement('li'); empty.className = 'habit-empty'; empty.textContent = '还没有照片记录。启用后仅在用户确认取出时尝试本机拍照。'; list.append(empty); return;
+      const empty = document.createElement('li'); empty.className = 'capture-empty'; empty.innerHTML = '<span class="capture-empty-icon" aria-hidden="true">⌑</span><strong>还没有抓拍记录</strong><small>开启自动抓拍后，确认取出物品时会在这里留下记录。</small>'; list.append(empty); return;
     }
     records.forEach(record => {
       const row = document.createElement('li'); row.className = 'face-record';
       const body = document.createElement('div'); body.className = 'face-record-body';
-      const heading = document.createElement('strong'); heading.textContent = `${record.slot} 号格 · ${record.item || '已确认取出'}${record.operation_id ? ` · 操作 ${record.operation_id}` : ''}`;
-      const time = document.createElement('small'); time.textContent = `抓拍时间：${new Date(record.captured_at || record.created_at).toLocaleString('zh-CN')} · 到期清理：${new Date(record.expires_at).toLocaleDateString('zh-CN')}`;
+      const heading = document.createElement('strong'); heading.textContent = `${record.slot} 号格 · ${record.item || '已确认取出'}${record.quantity ? ` × ${record.quantity}` : ''}`;
+      const ids = document.createElement('small'); ids.textContent = `照片记录编号：${record.id || '未知'} · 存取操作编号：${record.operation_id || '未知'}`;
+      const time = document.createElement('small'); time.textContent = `取出时间：${new Date(record.taken_at || record.created_at).toLocaleString('zh-CN')} · 到期清理：${new Date(record.expires_at).toLocaleDateString('zh-CN')}`;
+      const source = document.createElement('small'); source.textContent = `操作来源：${record.source || '未标明'}`;
       const status = document.createElement('small');
-      status.textContent = ({ pending: '本机拍照处理中…', cancelled: '拍照已暂停或取消', captured: `已保存 ${(record.images || []).length} 张本机照片`, no_face: '未发现可保存的照片', failed: '拍照失败（检查本机摄像头和 OpenCV）' })[record.status] || record.status;
-      body.append(heading, time, status);
-      if (record.operation_id) { const operation = document.createElement('small'); operation.textContent = `关联操作记录：${record.operation_id}`; body.append(operation); }
+      status.textContent = ({ pending: '抓拍状态：本机拍照处理中…', paused: '抓拍状态：已暂停，本次只记录操作，没有拍照', cancelled: '抓拍状态：拍照已暂停或取消', captured: `抓拍状态：已保存 ${(record.images || []).length} 张本机照片`, no_face: '抓拍状态：未发现可保存的照片', failed: '抓拍状态：拍照失败（检查本机摄像头和 OpenCV）' })[record.status] || `抓拍状态：${record.status || '未知'}`;
+      body.append(heading, ids, time, source, status);
       row.append(body);
       (record.images || []).forEach((url, index) => {
         const image = document.createElement('img'); image.src = url; image.alt = `${record.slot}号格确认取出时的本机照片 ${index + 1}`; image.loading = 'lazy'; image.className = 'face-record-photo'; row.append(image);
@@ -267,7 +268,7 @@
       const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'text-button'; remove.textContent = '立即删除';
       remove.addEventListener('click', async () => {
         try { const result = await api('/api/face-records/delete', { record_id: record.id }); renderFaceRecords(result.records || []); }
-        catch (error) { $('#face-capture-status').textContent = `删除失败：${error.message}`; }
+        catch (error) { $('#face-capture-status').textContent = '删除失败，请检查连接后重试。'; }
       });
       row.append(remove); list.append(row);
     });
@@ -280,7 +281,7 @@
       $('#face-capture-enabled').checked = Boolean(data.config.enabled);
       $('#face-capture-status').textContent = data.config.enabled ? `已启用 · 本机摄像头 ${data.config.camera_index} · 自动清理周期 ${data.config.retention_days} 天` : '自动抓拍已关闭';
       renderFaceRecords(data.records || []);
-    } catch (error) { $('#face-capture-status').textContent = `记录服务不可用：${error.message}`; }
+    } catch (error) { $('#face-capture-status').textContent = '暂时无法连接记录服务，请检查设备与服务连接。'; renderFaceRecords([]); }
   }
   async function setFaceCaptureEnabled(event) {
     const checkbox = event.currentTarget;
@@ -291,7 +292,7 @@
       $('#face-capture-status').textContent = config.enabled ? `已启用 · 本机摄像头 ${config.camera_index} · 自动清理周期 ${config.retention_days} 天` : '自动抓拍已关闭';
     } catch (error) {
       checkbox.checked = !checkbox.checked;
-      $('#face-capture-status').textContent = `设置失败：${error.message}`;
+      $('#face-capture-status').textContent = '设置未保存，请检查连接后重试。';
     } finally { checkbox.disabled = false; }
   }
 
@@ -470,7 +471,13 @@
       result.textContent = err.message || '热量估算失败';
     } finally { button.disabled = false; }
   }
-  function setConnection(ok) { const simulated = localMode || state.hardware?.hardware_mode === 'sim'; els.connection.textContent = localMode ? '本地调试模式' : simulated ? '后端模拟模式' : ok ? '设备已连接' : '接口暂不可用'; els.mode.textContent = localMode ? '本地调试' : simulated ? '模拟模式' : ok ? '在线' : '离线'; els.mode.className = `mode-pill ${!ok && !localMode ? 'offline' : ''}`; }
+  function setConnection(ok) {
+    const mode = state.hardware?.hardware_mode;
+    const check = state.hardware?.hardware_check || {};
+    els.connection.textContent = localMode ? '浏览器本地模拟' : !ok ? '本机服务不可用' : mode === 'serial' ? '本机服务已连接 · 串口模式' : '本机服务已连接 · 模拟模式';
+    els.mode.textContent = localMode ? '本地模拟' : !ok ? '服务离线' : mode === 'serial' ? (check.status_valid === true ? '串口回包有效' : '串口未验证') : '模拟硬件';
+    els.mode.className = `mode-pill ${!ok && !localMode ? 'offline' : ''}`;
+  }
   function render() {
     els.count.textContent = state.actionCount;
     els.grid.replaceChildren();
@@ -481,7 +488,7 @@
       card.querySelector('.door-badge').textContent = locker.doorOpen === null ? '门磁未知' : locker.doorOpen ? '门已打开' : '门已关闭';
       card.querySelector('.inventory-value').textContent = locker.items.length ? locker.items.join('、') : '空';
       const reminder = card.querySelector('.reminder-summary');
-      reminder.textContent = `提醒对象 ${locker.tracked_item || locker.items[0] || '待存入物品'} · 库存低于 ${locker.low_stock_threshold} 件提醒 · 有效期 ${locker.expiry_date || '未设置'}（提前 ${locker.expiry_alert_days} 天）`;
+      reminder.textContent = `提醒对象 ${locker.tracked_item || locker.items[0] || '待存入物品'} · 库存低于 ${locker.low_stock_threshold ?? 0} 件提醒 · 有效期 ${locker.expiry_date || '未设置'}（提前 ${locker.expiry_alert_days ?? 7} 天）`;
       const actions = card.querySelector('.inventory-actions');
       actions.classList.remove('hidden');
       card.querySelector('.open-door').addEventListener('click', () => runDoorAction(locker.id, '打开'));
@@ -499,9 +506,20 @@
       button.setAttribute('aria-label', `${slot}号格，${door === null ? '门磁未知' : door ? '门已打开' : '门已关闭'}；点击切换`);
       button.querySelector('small').textContent = door === null ? '未知' : door ? '已打开' : '已关闭';
     });
-    if (els.hardwareInfo && state.hardware) {
-      const h = state.hardware;
-      els.hardwareInfo.textContent = `模式：${h.hardware_mode || 'sim'} · 协议：${h.protocol || 'pinea-7byte-v1'} · 串口：${h.serial_port || '模拟'}${h.serial_baud ? ` / ${h.serial_baud}` : ''} · 门状态与任务为软件端数据`;
+    if (els.hardwareInfo) {
+      const h = state.hardware || {};
+      const c = h.hardware_check || {};
+      const validText = value => value === true ? '有效' : value === false ? '无效' : '不适用/未测';
+      const hardwareMode = localMode ? '浏览器本地模拟（没有后端）' : h.hardware_mode === 'serial' ? '串口模式（实体设备尚未确认）' : '模拟硬件模式（未连接实体设备）';
+      els.hardwareInfo.textContent = [
+        `当前模式：${hardwareMode}`,
+        `协议版本：${c.protocol_version || h.protocol || 'pinea-7byte-v1'}`,
+        `串口端口：${c.port || h.serial_port || '模拟/未设置'} · 波特率：${c.baud || h.serial_baud || '不适用'}`,
+        `发送帧：${c.sent_frame || '暂无'} · 接收帧：${c.received_frame || '暂无'}`,
+        `ACK 是否有效：${validText(c.ack_valid)} · STATUS 是否有效：${validText(c.status_valid)}`,
+        `门磁状态：${c.door_sensor_status || '未知'} · 检查格号：${c.slot || '暂无'}`,
+        `错误原因：${c.error_reason || '无'}`,
+      ].join('\n');
     }
     renderTaskSlotOptions();
     renderTasks();
@@ -588,7 +606,11 @@
   async function api(path, payload) {
     const response = await fetch(`${API_BASE}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.message || data.error || `请求失败（${response.status}）`);
+    if (!response.ok) {
+      const error = new Error(data.message || data.error || `请求失败（${response.status}）`);
+      error.payload = data;
+      throw error;
+    }
     return data;
   }
   function unwrap(data) { return data; }
@@ -598,7 +620,8 @@
     const isOpen = ['open', 'unlock', 'door_open'].some(k => type.includes(k)) || d.doorAction === 'open';
     const isClose = ['close', 'door_close'].some(k => type.includes(k)) || d.doorAction === 'close';
     const isBlocked = type.includes('blocked') || d.blocked === true;
-    const lockerId = Number(d.lockerId ?? d.slot ?? d.compartmentId ?? d.doorId ?? (command.match(/(?:格|门|号)\s*([1-4一二三四])/u) || [])[1] ?? 0);
+    const commandSlot = command.match(/([1-4一二三四])\s*号/u)?.[1];
+    const lockerId = Number(d.lockerId ?? d.slot ?? d.compartmentId ?? d.doorId ?? ({ 一: 1, 二: 2, 三: 3, 四: 4 }[commandSlot] || commandSlot || 0));
     const responseText = d.message ?? d.reply ?? d.response ?? d.answer ?? d.text;
     if (type === 'blocked' || type === 'clarify') {
       if (d.state) state = normalizeState(d.state);
@@ -649,9 +672,9 @@
       if (localMode) { const data = localCommand(command); classify(data, command); setConnection(true); }
       else { const data = await api('/api/command', { text: command }); classify(data, command); setConnection(true); }
     } catch (err) {
-      setConnection(false);
+      if (err.payload?.state) { state = normalizeState(err.payload.state); state.hardware = err.payload.state; setConnection(true); }
+      else { setConnection(false); if (state.lockers[slot - 1]) state.lockers[slot - 1].doorOpen = null; }
       showFeedback('error', `${action}失败`, `${err.message}；门磁状态按未知处理。`);
-      if (state.lockers[slot - 1]) state.lockers[slot - 1].doorOpen = null;
       render();
       addLog(`${action}失败：${slot}号门`, 'query');
     } finally { els.execute.disabled = false; }
@@ -730,7 +753,10 @@
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || data.error || `请求失败（${response.status}）`);
       state = normalizeState(data); state.hardware = data; setConnection(true); render();
-    } catch (_) { setConnection(false); }
+    } catch (_) {
+      state.lockers.forEach(locker => { locker.doorOpen = null; });
+      setConnection(false); render();
+    }
   }
   async function queryMemory(event) {
     event.preventDefault();
@@ -835,13 +861,15 @@
       if (localMode) { const result = localCommand(command); classify(result, command); setConnection(true); }
       else { const data = await api('/api/command', { text: command }); classify(data, command); setConnection(true); }
     } catch (err) {
-      setConnection(false);
-      const doorSlot = Number((command.match(/([1-4])\s*号/) || [])[1]);
-      if (doorSlot && /门/u.test(command) && /打开|开门|开启|关闭|关门|关上|关好/u.test(command)) {
-        state.lockers[doorSlot - 1].doorOpen = null;
+      if (err.payload?.state) { state = normalizeState(err.payload.state); state.hardware = err.payload.state; setConnection(true); }
+      else { setConnection(false); }
+      const commandSlot = command.match(/([1-4一二三四])\s*号/u)?.[1];
+      const doorSlot = Number(({ 一: 1, 二: 2, 三: 3, 四: 4 }[commandSlot] || commandSlot || 0));
+      if (doorSlot && /(?:门|柜门)/u.test(command)) {
+        if (!err.payload?.state) state.lockers[doorSlot - 1].doorOpen = null;
         render();
       }
-      showFeedback('error', '命令未能完成', `${err.message}。检查后端服务或实体门磁状态。`); addLog(`失败：${command}`, 'query');
+      showFeedback('error', '命令未能完成', `${err.message}。检查本机服务或串口/门磁状态。`); addLog(`失败：${command}`, 'query');
     } finally { els.execute.disabled = false; els.execute.innerHTML = '<span>执行</span><span aria-hidden="true">→</span>'; }
   });
   async function confirmInventory(lockerId, action) {
@@ -897,7 +925,7 @@
     } catch (err) { showFeedback('error', '库存确认失败', err.message); }
   }
   function localCommand(command) {
-    const text = command.toLowerCase(); const nRaw = (command.match(/(?:格|门|号)\s*([1-4一二三四])/u) || [])[1]; const id = nRaw ? ({一:1,二:2,三:3,四:4}[nRaw] || Number(nRaw)) : null;
+    const text = command.toLowerCase(); const nRaw = (command.match(/([1-4一二三四])\s*号/u) || [])[1]; const id = nRaw ? ({一:1,二:2,三:3,四:4}[nRaw] || Number(nRaw)) : null;
     const asksQuestion = /吗|是否|开着|关着|开没开|状态|看看|查一下|可以吗|能不能/u.test(text) || /[？?]$/u.test(text);
     if (asksQuestion && /打开|开门|开启|关闭|关门|关上|关好/u.test(text)) return { intent: 'clarify', message: '这是在询问还是要求执行开关门？请说明清楚；本次没有触发门动作。' };
     if (/打开|开门|开启|解锁/u.test(text) && id) {
@@ -909,7 +937,7 @@
       const item = state.lockers.flatMap(l => l.items.map(x => ({ x, id: l.id }))).find(v => command.includes(v.x));
       return { intent: 'query', message: item ? `${item.x} 在 ${item.id} 号格。` : id ? `${id} 号格内有：${state.lockers[id - 1].items.join('、') || '暂无物品'}。` : `当前有物品的格子：${state.lockers.filter(l => l.items.length).map(l => `${l.id} 号格（${l.items.join('、')}）`).join('；') || '暂无物品'}。` };
     }
-    if (id) return { intent: 'query', lockerId: id, message: `${id} 号格的门目前${state.lockers[id - 1].doorOpen ? '打开' : '关闭'}。` };
+    if (id) { const door = state.lockers[id - 1].doorOpen; return { intent: 'query', lockerId: id, message: `${id} 号格的门目前${door === null ? '状态未知' : door ? '打开' : '关闭'}。` }; }
     return { intent: 'query', message: '本地调试模式已收到命令。请使用“打开1号门”或“1号门开着吗？”测试交互。' };
   }
   document.querySelectorAll('[data-command]').forEach(button => button.addEventListener('click', () => { els.input.value = button.dataset.command; els.input.focus(); }));
@@ -924,8 +952,23 @@
     const door = state.lockers[slot - 1]?.doorOpen;
     runDoorAction(slot, door === true ? '关闭' : '打开');
   }));
+  const mobileNavLinks = [...document.querySelectorAll('.mobile-nav a')];
+  function setMobileNavActive(hash) {
+    const selected = mobileNavLinks.find(link => link.getAttribute('href') === hash) || mobileNavLinks[0];
+    const tabNames = { '#overview': 'home', '#lockers': 'cabinet', '#records': 'records', '#captures': 'captures', '#settings': 'profile' };
+    document.body.dataset.mobileTab = tabNames[selected.getAttribute('href')] || 'home';
+    mobileNavLinks.forEach(link => {
+      const active = link === selected;
+      link.classList.toggle('is-active', active);
+      if (active) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+    });
+  }
+  mobileNavLinks.forEach(link => link.addEventListener('click', () => { setMobileNavActive(link.getAttribute('href')); window.scrollTo({ top: 0, behavior: 'smooth' }); }));
+  window.addEventListener('hashchange', () => setMobileNavActive(location.hash));
+  setMobileNavActive(location.hash || '#overview');
+  if (window.matchMedia('(max-width: 760px)').matches) requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, 0)));
   loadNutritionCatalog();
-  if (location.protocol === 'file:') setConnection(true); else { setConnection(true); }
+  setConnection(false);
   render();
   if (!localMode) { refreshState(); setInterval(refreshState, 5000); } else { setInterval(render, 1000); }
 })();

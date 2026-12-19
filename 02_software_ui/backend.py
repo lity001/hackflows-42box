@@ -59,99 +59,195 @@ class HardwareAdapter:
 class SimulatedHardwareAdapter(HardwareAdapter):
     def __init__(self, doors: dict[int, bool]):
         self.doors = doors
+        self.last_check: dict[str, Any] = {
+            "protocol_version": "pinea-7byte-v1", "slot": None, "port": None, "baud": None,
+            "sent_frame": None, "received_frame": None, "ack_frame": None, "status_frame": None,
+            "ack_valid": None, "status_valid": None, "door_sensor_status": "模拟状态",
+            "error_reason": "模拟硬件模式；未连接实体设备",
+        }
+
+    def diagnostics(self) -> dict[str, Any]:
+        return {**self.last_check}
+
+    def _record_check(self, slot: int, sent: bytes, *, ack: bytes | None,
+                      status: bytes, door: bool) -> None:
+        status_hex = " ".join(f"{b:02X}" for b in status)
+        ack_hex = " ".join(f"{b:02X}" for b in ack) if ack else None
+        self.last_check = {
+            "protocol_version": "pinea-7byte-v1", "slot": slot, "port": None, "baud": None,
+            "sent_frame": " ".join(f"{b:02X}" for b in sent),
+            "received_frame": ack_hex or status_hex, "ack_frame": ack_hex,
+            "status_frame": status_hex, "ack_valid": True if ack else None,
+            "status_valid": True, "door_sensor_status": "模拟开" if door else "模拟关",
+            "error_reason": "模拟回包有效；不是实体硬件验证",
+        }
 
     def query_door(self, slot: int) -> dict[str, Any]:
         request = build_frame(QUERY, slot, 0, 0)
+        status = build_frame(STATUS, slot, int(self.doors[slot]), 0)
+        self._record_check(slot, request, ack=None, status=status, door=self.doors[slot])
         return {"slot": slot, "open": self.doors[slot], "hardware": "sim",
                 "protocol": "pinea-7byte-v1", "sent_frame": " ".join(f"{b:02X}" for b in request),
-                "status_frame": frame(STATUS, slot, int(self.doors[slot]), 0), "ack_frame": None,
+                "status_frame": " ".join(f"{b:02X}" for b in status), "ack_frame": None,
                 "confirmed": True}
 
     def open_door(self, slot: int) -> dict[str, Any]:
         request = build_frame(CONTROL, slot, 1, KEEP)
         self.doors[slot] = True
+        ack = build_frame(ACK, slot, 1, KEEP)
+        status = build_frame(STATUS, slot, 1, 0)
+        self._record_check(slot, request, ack=ack, status=status, door=True)
         return {"slot": slot, "open": True, "hardware": "sim", "protocol": "pinea-7byte-v1",
                 "sent_frame": " ".join(f"{b:02X}" for b in request),
-                "ack_frame": frame(ACK, slot, 1, KEEP), "status_frame": frame(STATUS, slot, 1, 0), "confirmed": True}
+                "ack_frame": " ".join(f"{b:02X}" for b in ack),
+                "status_frame": " ".join(f"{b:02X}" for b in status), "confirmed": True}
 
     def close_door(self, slot: int) -> dict[str, Any]:
         request = build_frame(CONTROL, slot, 0, KEEP)
         self.doors[slot] = False
+        ack = build_frame(ACK, slot, 0, KEEP)
+        status = build_frame(STATUS, slot, 0, 0)
+        self._record_check(slot, request, ack=ack, status=status, door=False)
         return {"slot": slot, "open": False, "hardware": "sim", "protocol": "pinea-7byte-v1",
                 "sent_frame": " ".join(f"{b:02X}" for b in request),
-                "ack_frame": frame(ACK, slot, 0, KEEP), "status_frame": frame(STATUS, slot, 0, 0), "confirmed": True}
+                "ack_frame": " ".join(f"{b:02X}" for b in ack),
+                "status_frame": " ".join(f"{b:02X}" for b in status), "confirmed": True}
 
 
 class SerialHardwareAdapter(HardwareAdapter):
     """松果实验台 7 字节协议：控制回 ACK，查询回 STATUS。"""
 
     def __init__(self, port: str, baud: int, doors: dict[int, bool | None]):
-        try:
-            import serial  # type: ignore
-        except ImportError as exc:
-            raise RuntimeError("使用串口模式需要先安装 pyserial") from exc
-        self.serial = serial.Serial(port, baudrate=baud, timeout=1)
+        self.serial = None
+        self.connection_error: str | None = None
         self.doors = doors
-        self._io_lock = threading.Lock()
+        self._io_lock = threading.RLock()
         self.port = port
         self.baud = baud
+        self.last_check: dict[str, Any] = {
+            "protocol_version": "pinea-7byte-v1", "slot": None, "port": port, "baud": baud,
+            "sent_frame": None, "received_frame": None, "ack_frame": None, "status_frame": None,
+            "ack_valid": None, "status_valid": None, "door_sensor_status": "未知",
+            "error_reason": "尚未收到有效设备回包",
+        }
+        try:
+            import serial  # type: ignore
+            self.serial = serial.Serial(port, baudrate=baud, timeout=1)
+        except ImportError:
+            self.connection_error = "未安装 pyserial；请运行 python -m pip install -r requirements.txt"
+        except Exception as exc:
+            self.connection_error = f"串口打开失败：{exc}"
+        if self.connection_error:
+            self.last_check["error_reason"] = self.connection_error
+
+    def diagnostics(self) -> dict[str, Any]:
+        with self._io_lock:
+            return {**self.last_check}
 
     @staticmethod
     def _hex(packet: bytes) -> str:
         return " ".join(f"{b:02X}" for b in packet)
 
     def _exchange(self, request: bytes, expected_kind: int, slot: int) -> tuple[bytes, Any]:
-        with self._io_lock:
-            self.serial.reset_input_buffer()
-            written = self.serial.write(request)
-            if written != len(request):
-                raise OSError(f"串口只发送了 {written}/{len(request)} 字节")
-            self.serial.flush()
-            # Resynchronize on FE EF, then read the remaining five bytes.
-            window = bytearray()
-            while True:
-                byte = self.serial.read(1)
-                if not byte:
-                    raise TimeoutError("等待 ESP32 回包超时，门状态未知")
-                window.extend(byte)
-                if len(window) > 2:
-                    del window[:-2]
-                if bytes(window) == b"\xFE\xEF":
-                    packet = bytes(window) + self.serial.read(5)
-                    break
-            if len(packet) != 7:
-                raise TimeoutError("ESP32 回包长度不足，门状态未知")
-        reply = validate_reply(packet, expected_kind=expected_kind, slot=slot,
-                               request=request if expected_kind == ACK else None)
-        return packet, reply
+        packet = b""
+        self.last_check = {
+            "protocol_version": "pinea-7byte-v1", "slot": slot, "port": self.port, "baud": self.baud,
+            "sent_frame": self._hex(request), "received_frame": None, "ack_frame": None,
+            "status_frame": None, "ack_valid": None, "status_valid": None,
+            "door_sensor_status": "未知", "error_reason": "等待设备回包",
+        }
+        try:
+            if self.serial is None:
+                raise OSError(self.connection_error or "串口不可用")
+            with self._io_lock:
+                self.serial.reset_input_buffer()
+                written = self.serial.write(request)
+                if written != len(request):
+                    raise OSError(f"串口只发送了 {written}/{len(request)} 字节")
+                self.serial.flush()
+                window = bytearray()
+                while True:
+                    byte = self.serial.read(1)
+                    if not byte:
+                        raise TimeoutError("等待 ESP32 回包超时，门状态未知")
+                    window.extend(byte)
+                    if len(window) > 2:
+                        del window[:-2]
+                    if bytes(window) == b"\xFE\xEF":
+                        packet = bytes(window) + self.serial.read(5)
+                        break
+                if len(packet) != 7:
+                    raise TimeoutError("ESP32 回包长度不足，门状态未知")
+            reply = validate_reply(packet, expected_kind=expected_kind, slot=slot,
+                                   request=request if expected_kind == ACK else None)
+            if expected_kind == STATUS and reply.door not in (0, 1):
+                raise ValueError("STATUS 未提供有效门磁状态，门状态未知")
+            self.last_check.update({
+                "received_frame": self._hex(packet),
+                "ack_frame": self._hex(packet) if expected_kind == ACK else None,
+                "status_frame": self._hex(packet) if expected_kind == STATUS else None,
+                "ack_valid": True if expected_kind == ACK else None,
+                "status_valid": True if expected_kind == STATUS else None,
+                "door_sensor_status": ("开" if reply.door else "关") if expected_kind == STATUS else "未知",
+                "error_reason": "",
+            })
+            return packet, reply
+        except Exception as exc:
+            self.doors[slot] = None
+            self.last_check.update({
+                "received_frame": self._hex(packet) if packet else None,
+                "ack_frame": self._hex(packet) if expected_kind == ACK and packet else None,
+                "status_frame": self._hex(packet) if expected_kind == STATUS and packet else None,
+                "ack_valid": False if expected_kind == ACK else None,
+                "status_valid": False if expected_kind == STATUS else None,
+                "door_sensor_status": "未知", "error_reason": str(exc),
+            })
+            raise
 
     def _query(self, slot: int) -> dict[str, Any]:
-        request = build_frame(QUERY, slot, 0, 0)
-        reply_packet, reply = self._exchange(request, STATUS, slot)
-        if reply.door not in (0, 1):
-            raise ValueError("STATUS 未提供有效门磁状态，门状态未知")
-        self.doors[slot] = bool(reply.door)
-        return {"slot": slot, "open": bool(reply.door), "hardware": "serial",
-                "protocol": "pinea-7byte-v1", "port": self.port, "baud": self.baud,
-                "sent_frame": self._hex(request), "status_frame": self._hex(reply_packet),
-                "ack_frame": None, "confirmed": True}
+        with self._io_lock:
+            request = build_frame(QUERY, slot, 0, 0)
+            reply_packet, reply = self._exchange(request, STATUS, slot)
+            self.doors[slot] = bool(reply.door)
+            return {"slot": slot, "open": bool(reply.door), "hardware": "serial",
+                    "protocol": "pinea-7byte-v1", "port": self.port, "baud": self.baud,
+                    "sent_frame": self._hex(request), "status_frame": self._hex(reply_packet),
+                    "ack_frame": None, "confirmed": True}
 
     def query_door(self, slot: int) -> dict[str, Any]:
         return self._query(slot)
 
     def _control(self, slot: int, door: int) -> dict[str, Any]:
-        before = self._query(slot)
-        request = build_frame(CONTROL, slot, door, KEEP)
-        ack_packet, _ = self._exchange(request, ACK, slot)
-        status = self._query(slot)
-        expected = bool(door)
-        if status["open"] != expected:
-            raise RuntimeError(f"控制 ACK 已收到，但门磁未确认{ '打开' if expected else '关闭' }")
-        status["sent_frame"] = self._hex(request)
-        status["ack_frame"] = self._hex(ack_packet)
-        status["previous_open"] = before["open"]
-        status["pre_status_frame"] = before["status_frame"]
-        return status
+        with self._io_lock:
+            before = self._query(slot)
+            request = build_frame(CONTROL, slot, door, KEEP)
+            ack_packet = b""
+            try:
+                ack_packet, _ = self._exchange(request, ACK, slot)
+                status = self._query(slot)
+            except Exception as exc:
+                self.last_check.update({
+                    "sent_frame": self._hex(request),
+                    "ack_frame": self._hex(ack_packet) if ack_packet else self.last_check.get("ack_frame"),
+                    "ack_valid": True if ack_packet else self.last_check.get("ack_valid"),
+                    "door_sensor_status": "未知", "error_reason": str(exc),
+                })
+                self.doors[slot] = None
+                raise
+            expected = bool(door)
+            status["sent_frame"] = self._hex(request)
+            status["ack_frame"] = self._hex(ack_packet)
+            status["previous_open"] = before["open"]
+            status["pre_status_frame"] = before["status_frame"]
+            status["confirmed"] = status["open"] == expected
+            self.last_check.update({
+                "sent_frame": self._hex(request), "received_frame": status["status_frame"],
+                "ack_frame": status["ack_frame"], "status_frame": status["status_frame"],
+                "ack_valid": True, "status_valid": True,
+                "door_sensor_status": "开" if status["open"] else "关",
+                "error_reason": "" if status["confirmed"] else f"ACK 有效，但门磁未确认{'打开' if expected else '关闭'}",
+            })
+            return status
 
     def open_door(self, slot: int) -> dict[str, Any]:
         return self._control(slot, 1)
@@ -421,6 +517,7 @@ class LockerApp:
                 "semantic_mode": "model-api" if self.semantic_model else "offline-rules",
                 "serial_port": getattr(self.hardware, "port", None),
                 "serial_baud": getattr(self.hardware, "baud", None),
+                "hardware_check": self.hardware.diagnostics(),
                 "doors": {str(k): {"open": v} for k, v in self.doors.items()},
                 "door_expected": {str(k): v for k, v in self.door_expected.items()},
                 "door_open_seconds": door_open_seconds,
@@ -440,6 +537,8 @@ class LockerApp:
             status_code = {slot: 255 if opened is None else int(opened) for slot, opened in self.doors.items()}
             return {
                 "protocol": "pinea-7byte-v1",
+                "hardware_mode": "serial" if isinstance(self.hardware, SerialHardwareAdapter) else "sim",
+                "hardware_check": self.hardware.diagnostics(),
                 "doors": {str(slot): {"box_id": slot, "status": code, "open": None if code == 255 else bool(code)}
                           for slot, code in status_code.items()},
                 "inventory": self.pineacam_inventory(),
@@ -495,6 +594,44 @@ class LockerApp:
             if slot is not None:
                 rows = [row for row in rows if int(row.get("slot", 0)) == slot]
             return rows[:200]
+
+    def update_slot_item(self, payload: dict[str, Any], *, source: str = "手机管理端") -> dict[str, Any]:
+        raw_slot = payload.get("box", payload.get("slot"))
+        if type(raw_slot) is not int or raw_slot not in self.slots:
+            raise ValueError("格号必须是 1-4 的整数")
+        slot = raw_slot
+        item = payload.get("name", payload.get("item", ""))
+        category = payload.get("category", "")
+        desc = payload.get("desc", "")
+        if not isinstance(item, str) or len(item.strip()) > 120:
+            raise ValueError("物品名称必须是 0-120 个字符")
+        if not isinstance(category, str) or len(category) > 80:
+            raise ValueError("物品类别不能超过 80 个字符")
+        if not isinstance(desc, str) or len(desc) > 300:
+            raise ValueError("物品说明不能超过 300 个字符")
+        item, category, desc = item.strip(), category.strip(), desc.strip()
+        with self.lock:
+            current = self.slots[slot]
+            quantity = int(current.get("quantity", 0))
+            previous_item = str(current.get("item", ""))
+            if quantity > 0 and item != previous_item:
+                raise ValueError(f"{slot}号格仍有{quantity}件{previous_item}，请先按存取流程清空后再更换物品名称")
+            current["item"] = item
+            current["tracked_item"] = item or str(current.get("tracked_item", ""))
+            current["category"] = category
+            current["desc"] = desc
+            current["updated_at"] = self._timestamp()
+            message = f"已更新{slot}号格物品资料。"
+            event = {
+                "id": uuid.uuid4().hex, "operation": "item_update", "slot": slot,
+                "item": item or previous_item, "quantity": quantity,
+                "time": current["updated_at"], "result": message, "source": source,
+            }
+            self.history.append(event)
+            self.history = self.history[-2000:]
+            self.log("inventory_metadata", message, slot=slot, item=item or previous_item)
+            self._persist_state()
+            return {"message": message, "event": dict(event), "state": self.state()}
 
     def set_inventory_reminders(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
@@ -613,7 +750,7 @@ class LockerApp:
                 return None, item
         return None, None
 
-    def interpret(self, text: str) -> dict[str, Any]:
+    def interpret(self, text: str, *, offline_only: bool = False) -> dict[str, Any]:
         text = text.strip()
         explicit_slot = self.get_slot(text)
         item_slot, item = self.find_item_slot(text)
@@ -624,7 +761,12 @@ class LockerApp:
         store_words = ("存入", "收在", "放进", "放到", "放入")
         take_words = ("取出", "拿出", "拿走", "给我", "取一下")
         door_request = any(word in text for word in ("门", "柜门", "开着", "关着", "开门", "关门", "打开", "关闭", "柜门状态"))
-        if self.semantic_model and door_request:
+        action_words = (*open_words, *close_words)
+        negative_or_conditional = ("不要", "先不要", "别", "先别", "不许", "不得", "禁止", "如果", "假如", "假设")
+        if (door_request and any(word in text for word in action_words)
+                and any(marker in text for marker in negative_or_conditional)):
+            return {"intent": "clarify", "reply": "这句话包含否定或假设条件，请明确说明是否现在执行门动作；本次没有控制柜门。"}
+        if self.semantic_model and door_request and not offline_only:
             is_query = any(word in text for word in ("吗", "是否", "开着", "关着", "开了吗", "关了吗", "状态", "看看", "查一下", "有没有关", "有没有开", "开没开")) or text.endswith(("？", "?"))
             mentions_open = any(word in text for word in ("打开", "开门", "开启", "解锁"))
             mentions_close = any(word in text for word in ("关上", "关好", "关闭", "关门"))
@@ -678,17 +820,19 @@ class LockerApp:
                 return item
         return ""
 
-    def command(self, text: str) -> dict[str, Any]:
+    def command(self, text: str, *, offline_only: bool = False) -> dict[str, Any]:
         with self.lock:
-            result = self.interpret(text)
+            result = self.interpret(text, offline_only=offline_only)
             intent = result["intent"]
             if intent == "query_door":
                 slot = result["slot"]
                 try:
                     hardware = self.hardware.query_door(slot)
+                    if type(hardware.get("open")) is not bool:
+                        raise RuntimeError("没有收到有效门磁状态，门状态未知")
                 except Exception:
-                    if isinstance(self.hardware, SerialHardwareAdapter):
-                        self.doors[slot] = None
+                    self.doors[slot] = None
+                    self._persist_state()
                     raise
                 self._observe_door(slot, hardware["open"])
                 result["reply"] = f"{slot}号门目前{'开着' if hardware['open'] else '关着'}，本次只查询，门没有动作。"
@@ -705,9 +849,10 @@ class LockerApp:
                     self.door_expected[slot] = True
                     try:
                         hardware = self.hardware.open_door(slot)
+                        if type(hardware.get("open")) is not bool:
+                            raise RuntimeError("没有收到有效门磁状态，门状态未知")
                     except Exception:
-                        if isinstance(self.hardware, SerialHardwareAdapter):
-                            self.doors[slot] = None
+                        self.doors[slot] = None
                         self._persist_state()
                         raise
                     baseline = hardware.get("previous_open", previous_state)
@@ -715,7 +860,10 @@ class LockerApp:
                     self._observe_door(slot, hardware["open"])
                     if changed:
                         self.action_count += 1
-                    result["reply"] = f"已确认打开{slot}号门；开门不代表物品已取走。"
+                    if hardware.get("confirmed", True):
+                        result["reply"] = f"已确认打开{slot}号门；开门不代表物品已取走。"
+                    else:
+                        result["reply"] = f"开门指令已发送，但门磁反馈为{'开' if hardware['open'] else '关'}，与目标不符，请检查。"
                     result["hardware"] = hardware
                     self.log("open_door", result["reply"], slot=slot)
                     self._persist_state()
@@ -725,9 +873,10 @@ class LockerApp:
                 self.door_expected[slot] = False
                 try:
                     hardware = self.hardware.close_door(slot)
+                    if type(hardware.get("open")) is not bool:
+                        raise RuntimeError("没有收到有效门磁状态，门状态未知")
                 except Exception:
-                    if isinstance(self.hardware, SerialHardwareAdapter):
-                        self.doors[slot] = None
+                    self.doors[slot] = None
                     self._persist_state()
                     raise
                 baseline = hardware.get("previous_open", previous_state)
@@ -735,7 +884,10 @@ class LockerApp:
                 self._observe_door(slot, hardware["open"])
                 if changed:
                     self.action_count += 1
-                result["reply"] = f"已确认关闭{slot}号门（门磁已反馈）。"
+                if hardware.get("confirmed", True):
+                    result["reply"] = f"已确认关闭{slot}号门（门磁已反馈）。"
+                else:
+                    result["reply"] = f"关门指令已发送，但门磁反馈为{'开' if hardware['open'] else '关'}，与目标不符，请检查。"
                 result["hardware"] = hardware
                 self.log("close_door", result["reply"], slot=slot)
                 self._persist_state()
@@ -850,6 +1002,7 @@ class LockerApp:
     def confirm_inventory(self, payload: dict[str, Any], *, source: str | None = None,
                            occurred_at: str | None = None,
                            photo_event: str = "user_confirmed_take",
+                           user_confirmed: bool = False,
                            agent_event_id: str | None = None,
                            agent_request_fingerprint: str | None = None) -> dict[str, Any]:
         with self.lock:
@@ -864,6 +1017,8 @@ class LockerApp:
                 raise ValueError("请提供正确的存取操作、物品和 1-4 号格，数量至少为 1")
             current = self.slots[slot]
             active_task = self._active_task(slot)
+            if operation == "take" and source is not None and not user_confirmed:
+                raise ValueError("Agent 的取出报告不能代替用户确认或已验证的取物传感器；库存未变更")
             if operation == "take" and active_task:
                 if self._task_status(active_task) != "ready":
                     raise ValueError(f"{slot}号格的任务尚未完成解锁步骤，当前不能确认取出")
@@ -900,8 +1055,7 @@ class LockerApp:
                     current["desc"] = ""
                     current["expiry_date"] = ""
                 current["updated_at"] = occurred_at or self._timestamp()
-                message = (f"Agent报告检测到取出{quantity}件{item}，库存已更新。" if source else
-                           f"用户已确认取出{quantity}件{item}，库存已更新。")
+                message = f"已确认取出{quantity}件{item}，库存已更新。"
             operation_id = uuid.uuid4().hex
             task = self._active_task(slot) if operation == "take" else None
             event = {
@@ -925,19 +1079,31 @@ class LockerApp:
                 if task:
                     task["status"] = "finished"
                     task["finished_at"] = self._timestamp()
+                # There is no verified removal sensor. A take event reaches this point
+                # only through an explicit confirmation; it may schedule the local camera.
                 try:
-                    face_record = face_memory.schedule(slot, item, operation_id, event=photo_event)
-                    if face_record:
-                        event["photo_record_id"] = face_record["id"]
+                    face_record = face_memory.schedule(
+                        slot, item, operation_id, event=photo_event,
+                        source=event["source"], taken_at=event["time"], quantity=quantity,
+                    )
+                    event["photo_record_id"] = face_record["id"]
                 except Exception as exc:
                     self.log("photo_capture", f"取物已确认，但本机照片记录失败：{exc}", slot=slot,
                              operation_id=operation_id)
             self.log("inventory", message, slot=slot, item=item, operation=operation,
                      operation_id=operation_id)
             if agent_event_id and agent_request_fingerprint:
+                receipt_response = {
+                    "ok": True,
+                    "event_id": agent_event_id,
+                    "operation_id": operation_id,
+                }
+                if face_record:
+                    receipt_response["photo_record_id"] = face_record.get("id")
+                    receipt_response["photo_status"] = face_record.get("status")
                 self.agent_request_receipts[agent_event_id] = {
                     "fingerprint": agent_request_fingerprint,
-                    "response": {"ok": True, "event_id": agent_event_id},
+                    "response": receipt_response,
                     "recorded_at": self._timestamp(),
                 }
             self._persist_state()
@@ -1089,10 +1255,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(404, {"error": "没有找到这个地址"})
         except (ValueError, TimeoutError, RuntimeError) as exc:
-            self._send(502 if isinstance(exc, (TimeoutError, RuntimeError)) else 400,
-                       {"error": str(exc), "door_state": "unknown"})
+            response = {"error": str(exc)}
+            if path == "/api/command":
+                response["state"] = app.state()
+            self._send(502 if isinstance(exc, (TimeoutError, RuntimeError)) else 400, response)
         except Exception as exc:
-            self._send(500, {"error": str(exc)})
+            response = {"error": str(exc)}
+            if path == "/api/command":
+                response["state"] = app.state()
+            self._send(500, response)
 
     def log_message(self, fmt: str, *args: Any) -> None:
         return
@@ -1110,6 +1281,14 @@ class AgentInventoryHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
+
+    def _send_image(self, status: int, image: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(image)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(image)
 
     def _authorized(self) -> bool:
         if not AGENT_API_TOKEN:
@@ -1153,6 +1332,52 @@ class AgentInventoryHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         parsed = urlparse(self.path)
+        if parsed.path == "/agent/status":
+            snapshot = app.state()
+            self._send(200, {
+                "ok": True,
+                "hardware_mode": snapshot["hardware_mode"],
+                "protocol": snapshot["protocol"],
+                "command_semantic_mode": "offline-rules",
+                "serial_port": snapshot["serial_port"],
+                "serial_baud": snapshot["serial_baud"],
+                "hardware_check": snapshot["hardware_check"],
+                "doors": snapshot["doors"],
+                "slots": snapshot["slots"],
+                "alerts": snapshot["alerts"],
+                "photo_capture": face_memory.status(),
+            })
+            return
+        if parsed.path == "/agent/history":
+            query = parse_qs(parsed.query)
+            item = str((query.get("item") or [""])[0]).strip()
+            raw_slot = str((query.get("box") or [""])[0]).strip()
+            raw_limit = str((query.get("limit") or ["200"])[0]).strip()
+            if raw_slot and not re.fullmatch(r"[1-4]", raw_slot):
+                self._send(400, {"ok": False, "error": "box 必须是 1-4"})
+                return
+            if not re.fullmatch(r"[1-9]\d{0,2}", raw_limit) or int(raw_limit) > 200:
+                self._send(400, {"ok": False, "error": "limit 必须是 1-200"})
+                return
+            rows = app.search_memory(item=item, slot=int(raw_slot) if raw_slot else None)
+            self._send(200, {"ok": True, "records": rows[:int(raw_limit)]})
+            return
+        if parsed.path == "/agent/photos":
+            records = face_memory.list_records()
+            for record in records:
+                record_id = str(record.get("id", ""))
+                record["images"] = [f"/agent/photos/{record_id}/image/{index}"
+                                    for index, _ in enumerate(record.get("images", []))]
+            self._send(200, {"ok": True, "records": records, "config": face_memory.status()})
+            return
+        image_match = re.fullmatch(r"/agent/photos/([a-f0-9]{32})/image/(\d+)", parsed.path)
+        if image_match:
+            image = face_memory.image(image_match.group(1), int(image_match.group(2)))
+            if image is None:
+                self._send(404, {"ok": False, "error": "照片不存在或已过期"})
+            else:
+                self._send_image(200, image)
+            return
         if parsed.path != "/agent/inventory":
             self._send(404, {"ok": False, "error": "没有找到这个地址"})
             return
@@ -1176,6 +1401,87 @@ class AgentInventoryHandler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(payload, dict):
                 raise ValueError("请求体必须是 JSON 对象")
+            if path == "/agent/command":
+                text = payload.get("text")
+                if not isinstance(text, str) or not text.strip() or len(text) > 1000:
+                    raise ValueError("text 必须是 1-1000 个字符")
+                try:
+                    result = app.command(text.strip(), offline_only=True)
+                except (ValueError, TimeoutError, RuntimeError, OSError) as exc:
+                    self._send(502, {"ok": False, "error": str(exc)})
+                    return
+                self._send(200, {
+                    "ok": True,
+                    "intent": result.get("intent", "clarify"),
+                    "slot": result.get("slot"),
+                    "reply": result.get("reply", "需要进一步确认。"),
+                    "hardware_mode": result["state"]["hardware_mode"],
+                    "hardware": result.get("hardware"),
+                })
+                return
+            if path == "/agent/status/read":
+                snapshot = app.state()
+                self._send(200, {"ok": True, "state": snapshot})
+                return
+            if path == "/agent/item":
+                box = payload.get("box")
+                event_id = payload.get("event_id")
+                if type(box) is not int or box not in app.slots:
+                    raise ValueError("box 必须是 1-4 的整数")
+                if not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", event_id):
+                    raise ValueError("event_id 必须为 1-128 位字母、数字或 . _ : -")
+                raw_name = payload.get("name", payload.get("item", ""))
+                raw_category = payload.get("category", "")
+                raw_desc = payload.get("desc", "")
+                if not all(isinstance(value, str) for value in (raw_name, raw_category, raw_desc)):
+                    raise ValueError("name、category 和 desc 必须是字符串")
+                normalized = {
+                    "box": box,
+                    "name": raw_name.strip(),
+                    "category": raw_category.strip(),
+                    "desc": raw_desc.strip(),
+                }
+                fingerprint = hashlib.sha256(json.dumps(
+                    normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                ).encode("utf-8")).hexdigest()
+                with app.lock:
+                    receipt = app.agent_request_receipts.get(event_id)
+                    if receipt:
+                        if not hmac.compare_digest(str(receipt.get("fingerprint", "")), fingerprint):
+                            self._send(409, {"ok": False, "error": "event_id 已用于不同内容"})
+                            return
+                        response = dict(receipt.get("response", {"ok": True, "event_id": event_id}))
+                        response["duplicate"] = True
+                        self._send(200, response)
+                        return
+                    updated = app.update_slot_item({**normalized, "box": box})
+                    response = {"ok": True, "event_id": event_id, "message": updated["message"]}
+                    app.agent_request_receipts[event_id] = {
+                        "fingerprint": fingerprint,
+                        "response": response,
+                        "recorded_at": app._timestamp(),
+                    }
+                    app._persist_state()
+                self._send(200, response)
+                return
+            if path == "/agent/reminders":
+                self._send(200, {"ok": True, **app.set_inventory_reminders(payload)})
+                return
+            if path == "/agent/photos/config":
+                enabled = payload.get("enabled")
+                if type(enabled) is not bool:
+                    raise ValueError("enabled 必须是布尔值")
+                self._send(200, {"ok": True, "config": face_memory.configure(enabled)})
+                return
+            if path == "/agent/photos/delete":
+                record_id = payload.get("record_id")
+                if not isinstance(record_id, str) or not re.fullmatch(r"[a-f0-9]{32}", record_id):
+                    raise ValueError("record_id 无效")
+                if not face_memory.delete(record_id):
+                    self._send(404, {"ok": False, "error": "记录不存在或已过期"})
+                    return
+                self._send(200, {"ok": True, "deleted": True})
+                return
             if path == "/agent/inventory/read":
                 raw_box = payload.get("box")
                 if raw_box is None:
@@ -1205,8 +1511,19 @@ class AgentInventoryHandler(BaseHTTPRequestHandler):
                 raise ValueError("status 必须是 in 或 out")
             if event_id and (not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", event_id)):
                 raise ValueError("event_id 必须为 1-128 位字母、数字或 . _ : -")
+            confirmed_by_user = payload.get("confirmed_by_user", False)
+            if type(confirmed_by_user) is not bool:
+                raise ValueError("confirmed_by_user 必须是布尔值")
+            if status == "out" and not confirmed_by_user:
+                self._send(409, {
+                    "ok": False,
+                    "error": "取出上报需要 confirmed_by_user=true；Agent 报告不等于传感器检测或用户确认，库存未变更",
+                })
+                return
             normalized = {"box": box, "status": status, "name": name.strip(),
                           "quantity": quantity, "time": occurred_at}
+            if status == "out":
+                normalized["confirmed_by_user"] = confirmed_by_user
             fingerprint = hashlib.sha256(json.dumps(
                 normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")
             ).encode("utf-8")).hexdigest()
@@ -1224,14 +1541,19 @@ class AgentInventoryHandler(BaseHTTPRequestHandler):
                 app.confirm_inventory(
                     {"operation": "store" if status == "in" else "take",
                      "slot": box, "item": name.strip(), "quantity": quantity},
-                    source=AGENT_SOURCE, occurred_at=occurred_at,
-                    photo_event="agent_reported_take",
+                    source=("Agent API·用户明确确认" if status == "out" else AGENT_SOURCE),
+                    occurred_at=occurred_at,
+                    photo_event="user_confirmed_take",
+                    user_confirmed=confirmed_by_user,
                     agent_event_id=receipt_id,
                     agent_request_fingerprint=fingerprint,
                 )
-            self._send(200, {"ok": True, "event_id": receipt_id})
+                response = dict(app.agent_request_receipts[receipt_id]["response"])
+            self._send(200, response)
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             self._send(400, {"ok": False, "error": str(exc)})
+        except (TimeoutError, RuntimeError, OSError) as exc:
+            self._send(502, {"ok": False, "error": str(exc) if path == "/agent/command" else "设备或媒体操作失败"})
         except Exception:
             self._send(500, {"ok": False, "error": "库存处理失败，请检查本机服务日志"})
 

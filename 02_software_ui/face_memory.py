@@ -100,40 +100,43 @@ class FaceMemory:
             return self.status()
 
     def schedule(self, slot: int, item: str, operation_id: str, *,
-                 event: str = "user_confirmed_take") -> dict[str, Any] | None:
-        if not self.enabled:
-            return None
+                 event: str = "user_confirmed_take", source: str = "用户确认（模拟或串口页面）",
+                 taken_at: str | None = None, quantity: int = 1) -> dict[str, Any]:
         now = self._now()
         record = {
             "id": uuid.uuid4().hex,
             "operation_id": operation_id,
             "slot": slot,
             "item": str(item)[:120],
+            "quantity": max(1, int(quantity)),
             "event": event,
+            "source": str(source)[:200],
+            "taken_at": taken_at or now.isoformat(timespec="seconds"),
             "created_at": now.isoformat(timespec="seconds"),
             "expires_at": (now + timedelta(days=self.RETENTION_DAYS)).isoformat(timespec="seconds"),
-            "status": "pending",
+            "status": "pending" if self.enabled else "paused",
             "images": [],
         }
         with self.lock:
             records = self._read()
             records.append(record)
             self._write(records)
-        threading.Thread(target=self._capture, args=(record["id"],), daemon=True,
-                         name=f"take-photo-{record['id'][:8]}").start()
+        if self.enabled:
+            threading.Thread(target=self._capture, args=(record["id"],), daemon=True,
+                             name=f"take-photo-{record['id'][:8]}").start()
         return {key: value for key, value in record.items() if key != "images"}
 
     def _capture(self, record_id: str) -> None:
         try:
             if not self.enabled:
-                self._finish(record_id, "cancelled", [])
+                self._finish(record_id, "paused", [])
                 return
             with self.capture_lock:
                 photo = self.camera.capture_jpeg(self.camera_index)
             if not photo:
                 raise RuntimeError("摄像头没有返回照片")
             if not self.enabled:
-                self._finish(record_id, "cancelled", [])
+                self._finish(record_id, "paused", [])
                 return
             filename = f"{record_id}-0.jpg"
             (self.root / filename).write_bytes(photo)

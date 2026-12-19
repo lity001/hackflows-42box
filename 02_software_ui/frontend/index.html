@@ -4,26 +4,47 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4f7f5">
-  <title>智能储物柜 · 控制台</title>
+  <title>松果智能柜 · 管理端</title>
   <link rel="stylesheet" href="styles.css">
   <script src="app.js" defer></script>
 </head>
-<body>
+<body data-mobile-tab="home">
   <main class="shell">
     <header class="topbar">
-      <a class="brand" href="#" aria-label="智能储物柜首页">
+      <a class="brand" href="#" aria-label="松果智能柜首页">
         <span class="brand-mark" aria-hidden="true">▦</span>
-        <span><strong>智能储物柜</strong><small>SMART STORAGE</small></span>
+        <span><strong>松果智能柜</strong><small>SMART STORAGE</small></span>
       </a>
-      <div class="top-status"><span class="status-dot"></span><span id="connection-label">正在连接</span><span class="divider"></span><span>本地控制台</span></div>
+      <div class="top-status"><span class="status-dot"></span><span id="connection-label">正在连接</span><span class="divider"></span><span>管理端</span></div>
     </header>
+    <nav class="primary-nav" aria-label="页面导航"><a href="#overview">总览</a><a href="#lockers">柜格与物品</a><a href="#records">存取记录</a><a href="#captures">取物抓拍</a><a href="#settings">管理</a></nav>
 
-    <section class="intro">
-      <div><p class="eyebrow">HOME STORAGE SYSTEM</p><h1>物品有序，随时可取。</h1><p class="intro-copy">用自然语言查询物品或操作柜门。查询只读取状态，开门操作会单独执行。</p></div>
+    <section class="intro" id="overview">
+      <div><p class="eyebrow">HOME STORAGE SYSTEM</p><h1>物品有序，随时可取。</h1><p class="intro-copy">直接对盒子说话；手机用于管理物品、查看存取记录和取物抓拍。</p><p class="mobile-caption">管理柜格，查看存取记录与取物照片。</p></div>
       <div class="action-counter"><span class="counter-icon" aria-hidden="true">↗</span><span><small>柜门动作次数</small><strong id="action-count">0</strong></span></div>
     </section>
 
-    <section class="command-card panel" aria-labelledby="command-title">
+    <section class="mobile-home panel" aria-label="手机首页快捷入口">
+      <div class="mobile-home-heading"><span class="mobile-home-icon" aria-hidden="true">▦</span><div><strong>你的储物空间</strong><small>盒子负责语音交互，手机用于查看与管理</small></div></div>
+      <div class="mascot-banner">
+        <svg class="pine-mascot" viewBox="0 0 100 100" role="img" aria-label="松果仔形象">
+          <defs><linearGradient id="pineBody" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#8ad5cf"/><stop offset="1" stop-color="#4d87e8"/></linearGradient><linearGradient id="pineFace" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#eaf2ff"/></linearGradient></defs>
+          <path d="M50 12c-4 8-13 11-17 18-13 4-21 18-19 33 2 17 16 27 36 27s34-10 36-27c2-15-6-29-19-33-4-7-13-10-17-18z" fill="url(#pineBody)"/>
+          <path d="M50 18c-2 8-7 11-12 15 8 2 16 2 24 0-5-4-10-7-12-15zM29 40c7 3 13 4 21 4s14-1 21-4M22 55c9 4 18 6 28 6s19-2 28-6M27 71c7 4 15 6 23 6s16-2 23-6" fill="none" stroke="#d8f5ed" stroke-width="4" stroke-linecap="round"/>
+          <ellipse cx="50" cy="51" rx="22" ry="16" fill="url(#pineFace)"/><ellipse cx="42" cy="50" rx="2.8" ry="4" fill="#263d5c"/><ellipse cx="58" cy="50" rx="2.8" ry="4" fill="#263d5c"/><path d="M46 58q4 4 8 0" fill="none" stroke="#263d5c" stroke-width="2.5" stroke-linecap="round"/>
+          <path d="M25 32c-8-8-17-6-21 2 9 0 14 3 18 8M75 32c8-8 17-6 21 2-9 0-14 3-18 8" fill="#b5a6ff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+          <circle cx="73" cy="69" r="8" fill="#ffcc8a"/><path d="M70 69h6m-3-3v6" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        <div><strong>你好，我是松果仔</strong><small>盒子听你说，手机替你记</small></div>
+        <span class="mascot-spark" aria-hidden="true">✦</span>
+      </div>
+      <a class="mobile-home-link" href="#lockers"><span><strong>柜格管理</strong><small>查看物品库存与提醒</small></span><span aria-hidden="true">›</span></a>
+      <a class="mobile-home-link" href="#records"><span><strong>最近记录</strong><small>查看存取历史与操作日志</small></span><span aria-hidden="true">›</span></a>
+    </section>
+
+    <section class="mobile-profile-heading" aria-label="个人与设备设置"><span class="profile-avatar" aria-hidden="true">松</span><div><h1>我的</h1><p>个人偏好与设备管理</p></div><span class="profile-status"><i></i>设备在线</span></section>
+
+    <details class="debug-tools"><summary><span><strong>电脑端调试工具</strong><small>文字、麦克风和摄像头接口检查</small></span><span class="details-chevron" aria-hidden="true">⌄</span></summary><section class="command-card panel" aria-labelledby="command-title">
       <div class="section-heading"><div><p class="eyebrow">COMMAND CENTER</p><h2 id="command-title">你想做什么？</h2></div><span class="safe-badge"><span>✓</span> 查询不会触发柜门动作</span></div>
       <form id="command-form">
         <label class="sr-only" for="command-input">输入自然语言命令</label>
@@ -34,9 +55,9 @@
       <div id="vision-result" class="vision-result hidden" role="status" aria-live="polite"></div>
       <div id="feedback" class="feedback hidden" role="status" aria-live="polite"></div>
       <div class="recent-grid"><div class="recent-item"><span class="recent-icon mic" aria-hidden="true">◉</span><span><small>最近听写</small><strong id="recent-dictation">暂无语音听写</strong></span></div><div class="recent-item"><span class="recent-icon command" aria-hidden="true">⌘</span><span><small>最近命令</small><strong id="recent-command">暂无命令</strong></span></div></div>
-    </section>
+    </section></details>
 
-    <section class="panel habit-panel" aria-labelledby="habit-title">
+    <details class="advanced-section" id="settings"><summary><span><strong>习惯与清单</strong><small>浏览器实验功能 · 盒子语音仍是主要入口</small></span><span class="details-chevron" aria-hidden="true">⌄</span></summary><section class="panel habit-panel" aria-labelledby="habit-title">
       <div class="section-heading compact"><div><p class="eyebrow">PERSONAL ROUTINES</p><h2 id="habit-title">我的习惯与出行场景</h2></div><span class="extension-badge">仅保存在本机浏览器</span></div>
       <p class="extension-copy">设置唤醒名字和常用清单。启动语音监听并授权麦克风后，说“小 + 名字”可弹出常用清单；直接说场景（如“我要开车去公司”）也会匹配。浏览器语音识别可能使用浏览器供应商的语音服务；开门仍需点击确认。</p>
       <div class="habit-controls"><label>唤醒名字（例如“松果”，说“小松果”）<input id="habit-wake-name" maxlength="20" placeholder="例如：松果"></label><button id="habit-listen-button" class="media-button" type="button">启动唤醒监听</button><span id="habit-listen-status" class="media-status" aria-live="polite">未启动监听</span></div>
@@ -47,16 +68,16 @@
         <div class="habit-actions"><button class="primary-action" type="submit">保存习惯清单</button><button id="habit-example" class="text-button" type="button">填入开车去公司示例</button><button id="habit-cancel-edit" class="text-button hidden" type="button">取消编辑</button></div>
       </form>
       <ul id="habit-routine-list" class="habit-routine-list" aria-live="polite"></ul>
-    </section>
+    </section></details>
 
     <div class="dashboard-grid">
-      <section class="panel lockers-panel" aria-labelledby="lockers-title">
+      <section class="panel lockers-panel" id="lockers" aria-labelledby="lockers-title">
         <div class="section-heading compact"><div><p class="eyebrow">LIVE OVERVIEW</p><h2 id="lockers-title">柜格状态</h2></div><span class="update-label"><span class="status-dot"></span>实时状态</span></div>
         <div class="locker-grid" id="locker-grid" aria-live="polite"></div>
         <div class="legend"><span><i class="legend-dot closed"></i>门已关闭</span><span><i class="legend-dot open"></i>门已打开</span><span><i class="legend-dot unknown"></i>门磁未知</span></div><div class="hardware-info" id="hardware-info">等待后端硬件状态…</div>
         <section class="alerts-block" aria-labelledby="alerts-title"><h3 id="alerts-title">库存与门状态提醒 <small>状态由软件端轮询 · 不自动操作柜门</small></h3><ul id="alerts-list" class="alerts-list" aria-live="polite"><li class="memory-empty">正在读取提醒…</li></ul></section>
       </section>
-      <section class="panel log-panel" aria-labelledby="log-title">
+      <section class="panel log-panel" id="records" aria-labelledby="log-title">
         <div class="section-heading compact"><div><p class="eyebrow">ACTIVITY</p><h2 id="log-title">操作日志</h2></div><button class="text-button" id="clear-log" type="button">清空</button></div>
         <ol class="log-list" id="log-list" aria-live="polite"></ol>
         <section class="memory-block" aria-labelledby="memory-title"><h3 id="memory-title">存取记忆</h3><form id="memory-form" class="memory-filters"><label>物品<input id="memory-item-filter" maxlength="80" placeholder="全部物品"></label><label>格号<select id="memory-slot-filter"><option value="">全部格号</option><option value="1">1 号格</option><option value="2">2 号格</option><option value="3">3 号格</option><option value="4">4 号格</option></select></label><button type="submit" class="secondary-action">查询存取记录</button></form><ol id="memory-results" class="memory-results" aria-live="polite"><li class="memory-empty">输入条件后查询后端存取记忆。</li></ol></section>
@@ -65,10 +86,11 @@
 
     <section class="panel task-panel" aria-labelledby="tasks-title"><div class="section-heading compact"><div><p class="eyebrow">FOCUS LOCKER · SIMULATION</p><h2 id="tasks-title">专注任务锁柜（模拟）</h2></div><span class="extension-badge muted">软件端计时与授权</span></div><p class="extension-copy">设定等待时间；计时结束后还需手动点“标记任务完成”。这只授予申请开门资格，不会自动开门或扣减库存。</p><form id="task-form" class="task-form"><label>任务名称<input id="task-name" maxlength="100" placeholder="例如：完成数学作业" required></label><label>目标格<select id="task-slot" required><option value="">请选择格号</option></select></label><label>等待分钟数<input id="task-duration" type="number" min="0" max="1440" step="1" value="25" required></label><button class="primary-action" type="submit">开始任务锁定</button></form><ul id="task-list" class="task-list" aria-live="polite"><li class="memory-empty">当前没有任务。</li></ul></section>
 
-    <section class="panel face-memory-panel" aria-labelledby="face-memory-title">
-      <div class="section-heading compact"><div><p class="eyebrow">LOCAL ACCESS RECORD</p><h2 id="face-memory-title">取物照片记录</h2></div><label class="face-capture-toggle"><input id="face-capture-enabled" type="checkbox"><span>启用确认取出时本机拍照</span></label></div>
-      <p class="extension-copy">启用后，仅在用户确认取出时尝试由本机摄像头拍照，并关联对应操作记录。照片默认保存在本机，最多保留 30 天并自动清理；不做人脸检测、身份识别或建档。可暂停拍摄或对单条记录点“立即删除”。</p>
+    <section class="panel face-memory-panel" id="captures" aria-labelledby="face-memory-title">
+      <div class="capture-heading"><div><p class="eyebrow">取物安全</p><h2 id="face-memory-title">取物抓拍</h2><p>有人确认取走物品时，自动记录现场照片。</p></div><label class="capture-switch" for="face-capture-enabled"><input id="face-capture-enabled" type="checkbox"><span class="capture-switch-track" aria-hidden="true"></span><span class="sr-only">启用取物自动抓拍</span></label></div>
+      <div class="capture-privacy"><span class="capture-privacy-icon" aria-hidden="true">⌑</span><div><strong>照片仅保存在这台设备</strong><small>不做人脸识别 · 30 天后自动清除</small></div><span class="privacy-lock" aria-hidden="true">◉</span></div>
       <div id="face-capture-status" class="inline-status" role="status" aria-live="polite">正在读取抓拍设置…</div>
+      <div class="capture-list-heading"><strong>最近抓拍</strong><span>仅记录确认取出事件</span></div>
       <ul id="face-record-list" class="face-record-list" aria-live="polite"></ul>
     </section>
 
@@ -100,8 +122,9 @@
       </section>
     </section>
 
-    <footer><span class="footer-mark">▦</span>智能储物柜 <span class="footer-sep">·</span> 操作记录仅供本次调试查看<span class="mode-pill" id="mode-pill">连接中</span></footer>
+    <footer><span class="footer-mark">▦</span>松果智能柜 <span class="footer-sep">·</span> 调试日志仅在当前页面展示<span class="mode-pill" id="mode-pill">连接中</span></footer>
   </main>
+  <nav class="mobile-nav" aria-label="手机端导航"><a href="#overview" aria-label="首页"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1z"/></svg><small>首页</small></a><a href="#lockers" aria-label="柜格"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16M4 15h16M15 6h.01M15 12h.01M15 18h.01"/></svg><small>柜格</small></a><a href="#records" aria-label="记录"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h14M7 9h14M7 14h14M7 19h14"/><path d="M3 4h.01M3 9h.01M3 14h.01M3 19h.01"/></svg><small>记录</small></a><a href="#captures" aria-label="抓拍"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3a1 1 0 0 1 1 1v11H3V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg><small>抓拍</small></a><a href="#settings" aria-label="我的"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2z"/></svg><small>我的</small></a></nav>
   <dialog id="habit-reminder" class="habit-dialog" aria-labelledby="habit-reminder-title">
     <form method="dialog"><button class="dialog-close" aria-label="关闭提醒">×</button></form>
     <p class="eyebrow">SMART CHECKLIST</p><h2 id="habit-reminder-title">出门前清单</h2><p id="habit-reminder-context" class="extension-copy"></p>

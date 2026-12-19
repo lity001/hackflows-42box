@@ -1,2 +1,2 @@
-# 基础串口模式依赖
+# 仅 HARDWARE_MODE=serial 连接实体 ESP32 时需要；模拟演示不需要安装此文件。
 pyserial>=3.5
