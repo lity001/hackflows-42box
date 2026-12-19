@@ -1,6 +1,6 @@
 # 松果智能柜 Android App（方案 2）
 
-这是当前 `02_software_ui` 主项目的手机管理端，不是旧版 `HackFlows_old.zip` 的独立后端。
+这是当前 `02_software_ui` 主项目的手机管理端，不是旧版 `HackFlows_old.zip` 的独立后端。首页按松果智能柜参考图制作，应用启动图标使用项目提供的图片资源。
 
 手机 App 的连接链路：
 
@@ -78,3 +78,4 @@ app/build/outputs/apk/debug/app-debug.apk
 - Token 只保存在手机应用私有设置中，不能写入源码、APK 常量或 GitHub。
 - 取物照片和 30 天清理由盒端后端负责；手机只读取记录，不把照片上传到云端。
 - 当前 APK 尚未证明已经连接真实松果 CAM、真实 ESP32 或真实摄像头。
+
