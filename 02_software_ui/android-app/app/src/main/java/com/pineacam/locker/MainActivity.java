@@ -984,7 +984,7 @@ public class MainActivity extends Activity {
             showSettings();
             return;
         }
-        request("GET", legacyApi ? "/health" : "/agent/status", null, status -> {
+        request("GET", legacyApi ? "/status" : "/agent/status", null, status -> {
             JSONObject state = (JSONObject) status;
             updateAlerts(state);
             request("GET", legacyApi ? "/inventory" : "/agent/inventory", null, response -> {

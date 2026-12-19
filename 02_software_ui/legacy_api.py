@@ -286,9 +286,17 @@ class LegacyApiHandler(BaseHTTPRequestHandler):
             if self.face_memory is None:
                 self._send_json(503, {"ok": False, "error": "抓拍服务未挂载"})
                 return
+            records = self.face_memory.list_records()
+            # FaceMemory also serves the web API, whose image path starts with /api.
+            # Rewrite it for this 8765 compatibility server so the phone can read it.
+            for record in records:
+                record["images"] = [
+                    str(image).replace("/api/face-records/", "/face-records/", 1)
+                    for image in record.get("images", [])
+                ]
             self._send_json(200, {
                 "ok": True,
-                "records": self.face_memory.list_records(),
+                "records": records,
                 "config": self.face_memory.status(),
             })
             return
