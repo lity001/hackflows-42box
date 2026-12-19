@@ -266,4 +266,12 @@ D:\HackFlows\05-Python环境\Scripts\python.exe backend.py
 
 ## Android APK 交付准备
 
-当前 `frontend/` 是手机适配网页，还没有 Android 工程或 APK 下载文件。要交付可安装 APK，需要将管理界面封装为 Android 应用（例如 Capacitor），准备 Android Studio/SDK 与 JDK、正式应用包名、应用图标和启动图、手机可访问的 HTTPS 服务地址与认证方案，再用签名密钥构建并在 Android 手机上验收。签名私钥、服务器令牌不能提交到 GitHub。后端当前默认只监听本机地址；手机远程使用前还需要配置受控网络入口和适合手机端的鉴权，不能直接把未鉴权的 `/api/*` 暴露到公网。
+当前仓库已加入原生 Android 管理端工程：`android-app/`。它连接受 Bearer Token 保护的盒端 `8134/agent/*` 接口，手机不直接控制 ESP32。工程构建说明和安装步骤见 [`android-app/README.md`](android-app/README.md)。
+
+本机没有 Android SDK 时，可在 GitHub Actions 运行 `Build Android debug APK` 并下载 `smart-locker-debug-apk` artifact。当前是 Debug 管理端初版；签名私钥、服务器令牌不能提交到 GitHub，跨网络使用仍需要 HTTPS 或私有 VPN。真实松果 CAM、ESP32、门磁和摄像头还要现场联调。
+
+## Android 手机管理端（方案 2）
+
+原生 Android 工程位于 `android-app/`，手机作为管理端连接盒端 `8134/agent/*` 接口，携带 `AGENT_API_TOKEN`；手机不直接连接 ESP32，日常语音仍由盒端完成。工程说明见 [`android-app/README.md`](android-app/README.md)。
+
+当前电脑若未安装 Android SDK，可在 GitHub Actions 运行 `Build Android debug APK`，下载 `smart-locker-debug-apk` artifact。APK 当前是管理端初版，真实松果 CAM、ESP32、门磁和摄像头仍需现场联调。

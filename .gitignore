@@ -2,3 +2,9 @@ __pycache__/
 *.pyc
 
 02_software_ui/data/
+
+# Android build output and local SDK settings
+02_software_ui/android-app/.gradle/
+02_software_ui/android-app/build/
+02_software_ui/android-app/app/build/
+02_software_ui/android-app/local.properties
