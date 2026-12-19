@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -35,11 +36,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
-    private static final int INK = Color.rgb(32, 42, 39);
-    private static final int MUTED = Color.rgb(112, 126, 119);
-    private static final int GREEN = Color.rgb(38, 112, 76);
-    private static final int PALE = Color.rgb(237, 245, 239);
-    private static final int LINE = Color.rgb(228, 235, 229);
+    private static final int INK = Color.rgb(20, 38, 71);
+    private static final int MUTED = Color.rgb(111, 137, 164);
+    private static final int GREEN = Color.rgb(48, 157, 172);
+    private static final int PALE = Color.rgb(216, 246, 247);
+    private static final int LINE = Color.rgb(224, 238, 244);
+    private static final int BACKGROUND = Color.rgb(235, 249, 251);
+    private static final int HERO = Color.rgb(215, 247, 250);
+    private static final int NAVY = Color.rgb(20, 38, 71);
+    private static final int TEAL_DARK = Color.rgb(42, 126, 145);
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final List<InventoryRow> inventory = new ArrayList<>();
@@ -51,6 +56,7 @@ public class MainActivity extends Activity {
     private String server;
     private String token;
     private boolean busy;
+    private int activeTab = 0;
     private String connectionLabel = "未连接电脑服务器";
     private int connectionColor = MUTED;
 
@@ -114,92 +120,238 @@ public class MainActivity extends Activity {
 
     private void render() {
         root = column();
-        root.setBackgroundColor(Color.rgb(249, 251, 249));
+        root.setBackgroundColor(BACKGROUND);
         setContentView(root);
 
         LinearLayout header = row();
-        header.setPadding(dp(20), dp(17), dp(18), dp(14));
-        TextView mark = text("▦", 23, GREEN, true);
-        mark.setGravity(Gravity.CENTER);
-        mark.setBackground(shape(PALE, 0, 11));
-        header.addView(mark, lp(42, 42));
+        header.setBackgroundColor(Color.rgb(253, 255, 255));
+        header.setPadding(dp(20), dp(13), dp(18), dp(13));
+
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_locker);
+        mark.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        mark.setPadding(dp(10), dp(10), dp(10), dp(10));
+        mark.setBackground(shape(PALE, 0, 15));
+        header.addView(mark, lp(48, 48));
+
         LinearLayout brand = column();
         brand.setPadding(dp(11), 0, 0, 0);
         brand.addView(text("松果智能柜", 17, INK, true));
-        TextView sub = text("手机管理端  ·  盒子为主", 9, MUTED, false);
-        sub.setPadding(0, dp(5), 0, 0);
-        brand.addView(sub);
+        TextView brandSub = text("SMART STORAGE", 9, MUTED, false);
+        brandSub.setLetterSpacing(0.16f);
+        brandSub.setPadding(0, dp(5), 0, 0);
+        brand.addView(brandSub);
         header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
-        Button settings = button("⚙", false);
-        settings.setContentDescription("服务器设置");
-        settings.setOnClickListener(v -> showSettings());
-        header.addView(settings, lp(46, 42));
+
+        TextView statusDot = text("●", 16, connectionColor, true);
+        statusDot.setGravity(Gravity.CENTER);
+        statusDot.setContentDescription(connectionLabel);
+        statusDot.setBackground(shape(Color.rgb(249, 253, 255), LINE, 24));
+        statusDot.setOnClickListener(v -> showSettings());
+        header.addView(statusDot, lp(42, 42));
         root.addView(header);
 
-        LinearLayout statusBar = row();
-        statusBar.setPadding(dp(22), dp(9), dp(22), dp(9));
-        statusBar.setBackgroundColor(Color.rgb(242, 246, 242));
-        connection = text(connectionLabel, 12, connectionColor, false);
-        statusBar.addView(connection, new LinearLayout.LayoutParams(0, -2, 1));
-        Button refresh = button("刷新", false);
-        refresh.setOnClickListener(v -> refresh());
-        statusBar.addView(refresh);
-        root.addView(statusBar);
-
         ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(false);
+        scroll.setFillViewport(true);
         content = column();
-        content.setPadding(dp(18), dp(20), dp(18), dp(20));
+        content.setPadding(dp(20), dp(24), dp(20), dp(22));
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        TextView heading = text("柜格与库存", 24, INK, true);
-        content.addView(heading);
-        TextView hint = text("手机通过盒端 Agent 接口读取库存", 13, MUTED, false);
-        hint.setPadding(0, dp(7), 0, dp(17));
-        content.addView(hint);
+        if (activeTab == 0) {
+            renderHomePage();
+        } else if (activeTab == 1) {
+            renderCabinetPage();
+        } else if (activeTab == 2) {
+            renderRecordsPage();
+        } else if (activeTab == 3) {
+            renderCapturePage();
+        } else {
+            renderSettingsPage();
+        }
 
-        LinearLayout filters = row();
-        filters.setGravity(Gravity.CENTER_VERTICAL);
-        String[] labels = {"全部", "1号", "2号", "3号", "4号"};
+        addBottomNavigation();
+    }
+
+    private void renderHomePage() {
+        TextView kicker = text("HOME STORAGE SYSTEM", 10, TEAL_DARK, false);
+        kicker.setLetterSpacing(0.18f);
+        content.addView(kicker);
+
+        TextView heading = text("物品有序，随时可取。", 27, NAVY, true);
+        LinearLayout.LayoutParams headingLp = lp(-1, -2);
+        headingLp.topMargin = dp(9);
+        content.addView(heading, headingLp);
+
+        TextView subtitle = text("管理柜格，查看存取记录与取物照片。", 14, MUTED, false);
+        LinearLayout.LayoutParams subtitleLp = lp(-1, -2);
+        subtitleLp.topMargin = dp(8);
+        subtitleLp.bottomMargin = dp(19);
+        content.addView(subtitle, subtitleLp);
+
+        LinearLayout hero = row();
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        hero.setPadding(dp(23), dp(17), dp(7), 0);
+        hero.setBackground(shape(HERO, 0, 26));
+        LinearLayout heroText = column();
+        heroText.setPadding(0, 0, dp(5), dp(21));
+        heroText.addView(text("你好，我是松果仔", 19, NAVY, true));
+        TextView heroSub = text("盒子听你说，手机替你记", 13, TEAL_DARK, false);
+        heroSub.setPadding(0, dp(8), 0, 0);
+        heroText.addView(heroSub);
+        hero.addView(heroText, new LinearLayout.LayoutParams(0, -2, 1));
+
+        ImageView mascot = new ImageView(this);
+        mascot.setImageResource(R.drawable.pinecone_mascot_v1);
+        mascot.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        hero.addView(mascot, lp(147, 166));
+        LinearLayout.LayoutParams heroLp = lp(-1, 176);
+        heroLp.bottomMargin = dp(16);
+        content.addView(hero, heroLp);
+
+        addHomeCard("柜格管理", "查看物品库存与提醒", v -> {
+            activeTab = 1;
+            render();
+        });
+        addHomeCard("最近记录", "查看存取历史与操作日志", v -> {
+            activeTab = 2;
+            render();
+        });
+    }
+
+    private void renderCabinetPage() {
+        TextView heading = text("柜格管理", 26, NAVY, true);
+        content.addView(heading);
+        TextView hint = text("查看物品库存与提醒；开门和取出分开确认。", 14, MUTED, false);
+        LinearLayout.LayoutParams hintLp = lp(-1, -2);
+        hintLp.topMargin = dp(8);
+        hintLp.bottomMargin = dp(12);
+        content.addView(hint, hintLp);
+
+        LinearLayout statusRow = row();
+        statusRow.setPadding(dp(14), dp(11), dp(14), dp(11));
+        statusRow.setBackground(shape(Color.WHITE, LINE, 16));
+        TextView status = text("盒端状态：" + connectionLabel, 12, connectionColor, false);
+        statusRow.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        Button refresh = button("刷新", false);
+        refresh.setOnClickListener(v -> refresh());
+        statusRow.addView(refresh, lp(64, 38));
+        LinearLayout.LayoutParams statusLp = lp(-1, -2);
+        statusLp.bottomMargin = dp(2);
+        content.addView(statusRow, statusLp);
+
+        for (int box = 1; box <= 4; box++) addBox(box);
+    }
+
+    private void renderRecordsPage() {
+        TextView heading = text("最近记录", 26, NAVY, true);
+        content.addView(heading);
+        TextView hint = text("查看存入、取出和操作结果。", 14, MUTED, false);
+        LinearLayout.LayoutParams hintLp = lp(-1, -2);
+        hintLp.topMargin = dp(8);
+        hintLp.bottomMargin = dp(18);
+        content.addView(hint, hintLp);
+        addInfoCard("历史记录接口", "当前 APK 已连接库存接口；盒端历史记录接口接通后会在这里显示完整时间线。", "待盒端提供历史数据");
+    }
+
+    private void renderCapturePage() {
+        TextView heading = text("取物抓拍", 26, NAVY, true);
+        content.addView(heading);
+        TextView hint = text("照片由盒端在确认取出后保存，手机只查看记录。", 14, MUTED, false);
+        LinearLayout.LayoutParams hintLp = lp(-1, -2);
+        hintLp.topMargin = dp(8);
+        hintLp.bottomMargin = dp(18);
+        content.addView(hint, hintLp);
+        addInfoCard("本地照片记录", "当前后端负责抓拍、30 天自动清理和手动删除；本页面会在抓拍接口接通后显示照片。", "不做人脸身份识别");
+    }
+
+    private void renderSettingsPage() {
+        TextView heading = text("我的", 26, NAVY, true);
+        content.addView(heading);
+        TextView hint = text("管理盒端连接和手机端设置。", 14, MUTED, false);
+        LinearLayout.LayoutParams hintLp = lp(-1, -2);
+        hintLp.topMargin = dp(8);
+        hintLp.bottomMargin = dp(18);
+        content.addView(hint, hintLp);
+        addInfoCard("盒端连接", connectionLabel, server.isEmpty() ? "尚未设置服务器地址" : server);
+        Button settings = button("服务器设置", true);
+        settings.setOnClickListener(v -> showSettings());
+        LinearLayout.LayoutParams settingsLp = lp(-1, 46);
+        settingsLp.topMargin = dp(12);
+        content.addView(settings, settingsLp);
+    }
+
+    private void addHomeCard(String title, String subtitle, View.OnClickListener listener) {
+        LinearLayout card = row();
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(21), dp(18), dp(16), dp(18));
+        card.setBackground(shape(Color.WHITE, LINE, 20));
+        LinearLayout copy = column();
+        copy.addView(text(title, 18, NAVY, true));
+        TextView detail = text(subtitle, 13, MUTED, false);
+        detail.setPadding(0, dp(7), 0, 0);
+        copy.addView(detail);
+        card.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView arrow = text("›", 30, GREEN, false);
+        arrow.setGravity(Gravity.CENTER);
+        card.addView(arrow, lp(28, 40));
+        card.setOnClickListener(listener);
+        LinearLayout.LayoutParams cardLp = lp(-1, 102);
+        cardLp.bottomMargin = dp(12);
+        content.addView(card, cardLp);
+    }
+
+    private void addInfoCard(String title, String body, String tag) {
+        LinearLayout card = column();
+        card.setPadding(dp(18), dp(17), dp(18), dp(17));
+        card.setBackground(shape(Color.WHITE, LINE, 18));
+        card.addView(text(title, 17, NAVY, true));
+        TextView detail = text(body, 13, MUTED, false);
+        detail.setPadding(0, dp(9), 0, dp(12));
+        card.addView(detail);
+        TextView badge = text(tag, 11, TEAL_DARK, true);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(shape(PALE, 0, 14));
+        card.addView(badge, lp(-1, 32));
+        content.addView(card, lp(-1, -2));
+    }
+
+    private void addBottomNavigation() {
+        final String[] labels = {"首页", "柜格", "记录", "抓拍", "我的"};
+        final String[] icons = {"⌂", "▦", "☷", "▣", "♙"};
+        LinearLayout nav = row();
+        nav.setGravity(Gravity.CENTER);
+        nav.setPadding(dp(6), dp(6), dp(6), dp(6));
+        nav.setBackground(shape(Color.WHITE, LINE, 27));
         for (int i = 0; i < labels.length; i++) {
-            final int box = i;
-            Button filter = button(labels[i], selectedBox == i);
-            filter.setOnClickListener(v -> {
-                selectedBox = box;
+            final int tab = i;
+            LinearLayout item = column();
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(dp(3), dp(5), dp(3), dp(4));
+            if (activeTab == i) item.setBackground(shape(PALE, 0, 21));
+            TextView icon = text(icons[i], 22, activeTab == i ? TEAL_DARK : MUTED, false);
+            icon.setGravity(Gravity.CENTER);
+            item.addView(icon, lp(-1, 25));
+            TextView label = text(labels[i], 11, activeTab == i ? TEAL_DARK : MUTED, activeTab == i);
+            label.setGravity(Gravity.CENTER);
+            item.addView(label, lp(-1, 18));
+            item.setOnClickListener(v -> {
+                activeTab = tab;
                 render();
             });
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(39), 1);
-            if (i > 0) p.leftMargin = dp(6);
-            filters.addView(filter, p);
+            nav.addView(item, new LinearLayout.LayoutParams(0, dp(62), 1));
         }
-        content.addView(filters);
-
-        int start = selectedBox == 0 ? 1 : selectedBox;
-        int end = selectedBox == 0 ? 4 : selectedBox;
-        for (int box = start; box <= end; box++) addBox(box);
-
-        LinearLayout note = column();
-        note.setPadding(dp(14), dp(13), dp(14), dp(13));
-        note.setBackground(shape(Color.rgb(255, 249, 232), 0, 8));
-        note.addView(text("电脑需要保持运行", 13, Color.rgb(119, 91, 34), true));
-        TextView detail = text("手机通过同一 Wi-Fi 连接电脑；CAM 从电脑队列读取柜门指令。", 11, Color.rgb(119, 91, 34), false);
-        detail.setPadding(0, dp(6), 0, 0);
-        note.addView(detail);
-        LinearLayout.LayoutParams noteLp = lp(-1, -2);
-        noteLp.topMargin = dp(5);
-        content.addView(note, noteLp);
-
-        footer = text(server.isEmpty() ? "在右上角设置电脑服务器地址" : server, 10, MUTED, false);
-        footer.setGravity(Gravity.CENTER);
-        footer.setPadding(dp(12), dp(13), dp(12), dp(13));
-        root.addView(footer);
+        LinearLayout.LayoutParams navLp = lp(-1, 76);
+        navLp.leftMargin = dp(16);
+        navLp.rightMargin = dp(16);
+        navLp.bottomMargin = dp(11);
+        root.addView(nav, navLp);
     }
 
     private void addBox(int box) {
         LinearLayout card = column();
         card.setPadding(dp(15), dp(15), dp(15), dp(14));
-        card.setBackground(shape(Color.WHITE, LINE, 8));
+        card.setBackground(shape(Color.WHITE, LINE, 18));
         LinearLayout.LayoutParams cardLp = lp(-1, -2);
         cardLp.topMargin = dp(12);
         content.addView(card, cardLp);
@@ -207,7 +359,7 @@ public class MainActivity extends Activity {
         LinearLayout titleRow = row();
         TextView title = text(String.format("%02d", box), 12, GREEN, true);
         title.setGravity(Gravity.CENTER);
-        title.setBackground(shape(PALE, 0, 8));
+        title.setBackground(shape(PALE, 0, 10));
         titleRow.addView(title, lp(38, 34));
         LinearLayout titleText = column();
         titleText.setPadding(dp(10), 0, 0, 0);
@@ -275,8 +427,8 @@ public class MainActivity extends Activity {
         button.setMinHeight(0);
         button.setMinimumHeight(0);
         button.setPadding(dp(8), 0, dp(8), 0);
-        button.setTextColor(primary ? Color.WHITE : GREEN);
-        button.setBackground(shape(primary ? GREEN : PALE, 0, 8));
+        button.setTextColor(primary ? Color.WHITE : TEAL_DARK);
+        button.setBackground(shape(primary ? GREEN : PALE, 0, 12));
         return button;
     }
 
@@ -516,3 +668,4 @@ public class MainActivity extends Activity {
         }
     }
 }
+
