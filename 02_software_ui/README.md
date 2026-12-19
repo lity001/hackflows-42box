@@ -276,5 +276,4 @@ D:\HackFlows\05-Python环境\Scripts\python.exe backend.py
 
 当前电脑若未安装 Android SDK，可在 GitHub Actions 运行 `Build Android debug APK`，下载 `smart-locker-debug-apk` artifact。APK 当前是管理端初版，真实松果 CAM、ESP32、门磁和摄像头仍需现场联调。
 
-已上传的 Debug APK：[`app-debug.apk`](https://github.com/lity001/hackflows-smart-ai-locker/releases/tag/v0.1.1-ui)。该版本按参考图重做手机首页，并使用用户提供的图片作为 APK 应用图标。安装前请先启动盒端后端，并在 App 的“设置”中填写盒端地址和 `AGENT_API_TOKEN`。
-
+已上传的 Debug APK：[`app-debug.apk`](https://github.com/lity001/hackflows-smart-ai-locker/releases/tag/v0.1.1-ui)。该版本按参考图重做手机首页，并使用用户提供的右侧 42 / 42BOX 标志作为 APK 应用图标。安装前请先启动盒端后端，并在 App 的“设置”中填写盒端地址和 `AGENT_API_TOKEN`。

@@ -128,7 +128,7 @@ public class MainActivity extends Activity {
         header.setPadding(dp(20), dp(13), dp(18), dp(13));
 
         ImageView mark = new ImageView(this);
-        mark.setImageResource(R.drawable.ic_locker);
+        mark.setImageResource(R.drawable.app_icon);
         mark.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         mark.setPadding(dp(10), dp(10), dp(10), dp(10));
         mark.setBackground(shape(PALE, 0, 15));
@@ -668,4 +668,3 @@ public class MainActivity extends Activity {
         }
     }
 }
-
